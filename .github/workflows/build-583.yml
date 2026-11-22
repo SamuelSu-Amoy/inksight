@@ -1,0 +1,70 @@
+name: Build InkSight 5.83 JD79686
+
+# ESP32-C3 + 5.83" 648x480 三色 (JD79686) 专用构建
+# 产物：epd_583_jd79686_c3_promini_firmware_merged.bin（烧 0x0）
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 安装 PlatformIO
+        run: |
+          python -m pip install --upgrade pip
+          pip install --upgrade platformio
+
+      - name: 锁定 espressif32 版本
+        run: |
+          if grep -qE '^platform = espressif32$' firmware/platformio.ini; then
+            sed -i 's/^platform = espressif32$/platform = espressif32@6.9.0/' firmware/platformio.ini
+          fi
+
+      - name: 缓存
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            firmware/.pio
+          key: pio-583jd-${{ runner.os }}-${{ hashFiles('firmware/platformio.ini') }}
+          restore-keys: pio-583jd-${{ runner.os }}-
+
+      - name: 编译
+        working-directory: firmware
+        run: |
+          ENV=epd_583_jd79686_c3_promini
+          pio run -e "$ENV" 2>&1 | tee build.log
+
+      - name: 合并并收集
+        working-directory: firmware
+        run: |
+          ENV=epd_583_jd79686_c3_promini
+          B=".pio/build/$ENV"
+          mkdir -p ../out
+          cp "$B/firmware.bin"   "../out/${ENV}_firmware.bin"
+          cp "$B/bootloader.bin" "../out/${ENV}_bootloader.bin"
+          cp "$B/partitions.bin" "../out/${ENV}_partitions.bin"
+          ARGS="0x0 $B/bootloader.bin 0x8000 $B/partitions.bin"
+          if [ -f "$B/boot_app0.bin" ]; then ARGS="$ARGS 0xe000 $B/boot_app0.bin"; fi
+          ARGS="$ARGS 0x10000 $B/firmware.bin"
+          python -m esptool --chip esp32c3 merge_bin \
+            -o "../out/${ENV}_firmware_merged.bin" \
+            --flash_mode dio --flash_freq 80m --flash_size 4MB $ARGS
+          ls -la ../out
+
+      - name: 上传
+        uses: actions/upload-artifact@v4
+        with:
+          name: inksight-583-jd79686
+          path: out/*
+          retention-days: 30
