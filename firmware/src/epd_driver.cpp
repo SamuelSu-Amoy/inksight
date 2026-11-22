@@ -1006,6 +1006,189 @@ void epdSleep() {
     g_uc_ready = false;
 }
 
+#elif defined(EPD_PANEL_583_JD79686)
+// ═════════════════════════════════════════════════════════════
+// 5.83" 648x480 三色（JD79686）裸驱动 —— 软件 SPI
+//
+// JD79xxx 属于 UC81xx 指令家族（社区归类：JD79665/JD79668 为 UC81xx 扩展），
+// 所以这里按 UC8179 5.83 三色的标准序列写，寄存器：
+//   0x00 panel setting / 0x01 power / 0x03 power-off seq / 0x06 booster
+//   0x30 PLL / 0x50 VCOM / 0x61 resolution / 0xE3 / 0x04 power on
+//   0x10 黑白平面 / 0x13 红色平面（1=红） / 0x12 刷新
+//
+// 不用 SPI 外设：C3 的默认 SPI 引脚和这里不冲突，但保持与其它屏一致的
+// bit-bang 实现，调试更可控。
+// BUSY 默认「低 = 忙」；如实测相反，加 -DEPD_JD_BUSY_HIGH 重编。
+// ═════════════════════════════════════════════════════════════
+
+#define JD_W          648
+#define JD_H          480
+#define JD_ROW_BYTES  ((JD_W + 7) / 8)          // 81
+#define JD_LEN        (JD_ROW_BYTES * JD_H)     // 38880
+
+static void jdByte(uint8_t b) {
+    for (int i = 0; i < 8; i++) {
+        digitalWrite(PIN_EPD_MOSI, (b & 0x80) ? HIGH : LOW);
+        b <<= 1;
+        digitalWrite(PIN_EPD_SCK, HIGH);
+        digitalWrite(PIN_EPD_SCK, LOW);
+    }
+}
+
+static void jdCmd(uint8_t c) {
+    digitalWrite(PIN_EPD_DC, LOW);
+    digitalWrite(PIN_EPD_CS, LOW);
+    jdByte(c);
+    digitalWrite(PIN_EPD_CS, HIGH);
+    delayMicroseconds(20);
+}
+
+static void jdData(uint8_t d) {
+    digitalWrite(PIN_EPD_DC, HIGH);
+    digitalWrite(PIN_EPD_CS, LOW);
+    jdByte(d);
+    digitalWrite(PIN_EPD_CS, HIGH);
+    delayMicroseconds(20);
+}
+
+static void jdDataFill(uint8_t v, int len) {
+    digitalWrite(PIN_EPD_DC, HIGH);
+    digitalWrite(PIN_EPD_CS, LOW);
+    for (int i = 0; i < len; i++) jdByte(v);
+    digitalWrite(PIN_EPD_CS, HIGH);
+}
+
+static void jdDataBuf(const uint8_t *buf, int len) {
+    digitalWrite(PIN_EPD_DC, HIGH);
+    digitalWrite(PIN_EPD_CS, LOW);
+    for (int i = 0; i < len; i++) jdByte(buf[i]);
+    digitalWrite(PIN_EPD_CS, HIGH);
+}
+
+static bool jdWait(const char *tag, uint32_t timeoutMs) {
+    uint32_t t0 = millis();
+#if defined(EPD_JD_BUSY_HIGH)
+    const int busyLevel = HIGH;
+#else
+    const int busyLevel = LOW;
+#endif
+    while (digitalRead(PIN_EPD_BUSY) == busyLevel) {
+        if (millis() - t0 > timeoutMs) {
+            Serial.printf("[EPD] %s TIMEOUT %lu ms, BUSY=%d\n", tag,
+                          (unsigned long)(millis() - t0), digitalRead(PIN_EPD_BUSY));
+            return false;
+        }
+        delay(10);
+    }
+    Serial.printf("[EPD] %s ok %lu ms\n", tag, (unsigned long)(millis() - t0));
+    return true;
+}
+
+static bool g_jd_ready = false;
+
+void gpioInit() {
+    pinMode(PIN_EPD_CS,   OUTPUT);
+    pinMode(PIN_EPD_DC,   OUTPUT);
+    pinMode(PIN_EPD_RST,  OUTPUT);
+    pinMode(PIN_EPD_SCK,  OUTPUT);
+    pinMode(PIN_EPD_MOSI, OUTPUT);
+    pinMode(PIN_EPD_BUSY, INPUT_PULLUP);
+    pinMode(PIN_CFG_BTN,  INPUT_PULLUP);
+    digitalWrite(PIN_EPD_CS,   HIGH);
+    digitalWrite(PIN_EPD_RST,  HIGH);
+    digitalWrite(PIN_EPD_DC,   LOW);
+    digitalWrite(PIN_EPD_SCK,  LOW);
+    digitalWrite(PIN_EPD_MOSI, LOW);
+}
+
+void epdInit() {
+    if (g_jd_ready) return;
+
+    Serial.printf("[EPD] JD79686 5.83\" %dx%d, BUSY read=%d\n", JD_W, JD_H, digitalRead(PIN_EPD_BUSY));
+
+    digitalWrite(PIN_EPD_RST, LOW);  delay(20);
+    digitalWrite(PIN_EPD_RST, HIGH); delay(20);
+    jdWait("reset", 5000);
+
+    jdCmd(0x00); jdData(0x1F); jdData(0x0F);              // panel setting
+    jdCmd(0x01); jdData(0x07); jdData(0x07);              // power setting
+                 jdData(0x3F); jdData(0x3F);
+    jdCmd(0x03); jdData(0x10); jdData(0x54); jdData(0x44); // power-off sequence
+    jdCmd(0x06); jdData(0x0F); jdData(0x0A); jdData(0x2F); // booster soft start
+                 jdData(0x25); jdData(0x22); jdData(0x2E); jdData(0x21);
+    jdCmd(0x30); jdData(0x08);                             // PLL
+    jdCmd(0x50); jdData(0x37);                             // VCOM & data interval
+    jdCmd(0x61); jdData(0x02); jdData(0x88);               // 648
+                 jdData(0x01); jdData(0xE0);               // 480
+    jdCmd(0xE3); jdData(0x22);
+    jdCmd(0x04);                                            // power on
+    jdWait("power on", 15000);
+
+    g_jd_ready = true;
+    Serial.println("[EPD] JD79686 ready");
+}
+
+void epdInitFast() { epdInit(); }
+
+void epdDisplay(const uint8_t *image) {
+    epdInit();
+
+    uint32_t t0 = millis();
+
+    jdCmd(0x10);                        // 黑白平面：1=白，0=黑
+    jdDataBuf(image, JD_LEN);
+
+    jdCmd(0x13);                        // 红色平面：1=红，整片 0 = 不出红
+    for (int i = 0; i < JD_LEN; i += 4096) {
+        int n = (JD_LEN - i > 4096) ? 4096 : (JD_LEN - i);
+        jdDataFill(0x00, n);
+    }
+
+    jdCmd(0x12);                        // display refresh
+    delay(10);
+    jdWait("refresh", 45000);
+
+    Serial.printf("[EPD] refresh total %lu ms\n", (unsigned long)(millis() - t0));
+}
+
+void epdDisplayFast(const uint8_t *image) { epdDisplay(image); }
+
+void epdDisplayDeepClear(const uint8_t *image) {
+    epdInit();
+    for (int pass = 0; pass < 2; pass++) {
+        uint8_t v = (pass == 0) ? 0x00 : 0xFF;
+        jdCmd(0x10); jdDataFill(v, JD_LEN);
+        jdCmd(0x13); jdDataFill(0x00, JD_LEN);
+        jdCmd(0x12); delay(10);
+        jdWait("deep clear", 45000);
+    }
+    epdDisplay(image);
+}
+
+void epdDisplay2bpp(const uint8_t *image2bpp) {
+    (void)image2bpp;
+}
+
+bool epdSupportsPartialRefresh() { return false; }
+
+void epdPartialDisplay(uint8_t *data, int xStart, int yStart, int xEnd, int yEnd) {
+    (void)data; (void)xStart; (void)yStart; (void)xEnd; (void)yEnd;
+    epdDisplay(imgBuf);
+}
+
+void epdPartialDisplayWithOld(uint8_t *data, const uint8_t *oldData,
+                              int xStart, int yStart, int xEnd, int yEnd) {
+    (void)data; (void)oldData; (void)xStart; (void)yStart; (void)xEnd; (void)yEnd;
+    epdDisplay(imgBuf);
+}
+
+void epdSleep() {
+    jdCmd(0x02);                        // power off
+    jdWait("power off", 10000);
+    jdCmd(0x07); jdData(0xA5);          // deep sleep
+    g_jd_ready = false;
+}
+
 #else
 // ── Other panel sizes: GxEPD2 (hardware SPI) ─────────────────
 
@@ -1104,6 +1287,11 @@ void epdSleep() {
   #define EPD_ACTIVE_W EPD213Type::WIDTH
   #define EPD_ACTIVE_H EPD213Type::HEIGHT
 #elif defined(EPD_PANEL_583_UC8179)
+  #include <gdeq/GxEPD2_583_GDEQ0583T31.h>
+  GxEPD2_BW<GxEPD2_583_GDEQ0583T31, GxEPD2_583_GDEQ0583T31::HEIGHT / 4> display(
+      GxEPD2_583_GDEQ0583T31(PIN_EPD_CS, PIN_EPD_DC, PIN_EPD_RST, PIN_EPD_BUSY));
+#elif defined(EPD_PANEL_583_JD79686)
+  // JD79686 走下面 583" 的裸驱动，这里只是让通用代码里的 display 符号存在
   #include <gdeq/GxEPD2_583_GDEQ0583T31.h>
   GxEPD2_BW<GxEPD2_583_GDEQ0583T31, GxEPD2_583_GDEQ0583T31::HEIGHT / 4> display(
       GxEPD2_583_GDEQ0583T31(PIN_EPD_CS, PIN_EPD_DC, PIN_EPD_RST, PIN_EPD_BUSY));
