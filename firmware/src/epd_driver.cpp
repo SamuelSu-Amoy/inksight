@@ -1153,6 +1153,15 @@ void epdInitFast() { epdInit(); }
 void epdDisplay(const uint8_t *image) {
     epdInit();
 
+    // Re-power right before every refresh. epdInit() only powers the panel once
+    // (g_jd_ready short-circuits), and by the time we get here the caller may have
+    // spent seconds on LittleFS/WiFi, during which the booster auto-powers-down.
+    // DRF still runs its LUT timer (~18 s BUSY) without high voltage, which is why
+    // the log looked healthy while the panel never changed.
+    jdCmd(0x04);                        // PON (idempotent on UC8179)
+    delay(600);
+    jdProbe("re-PON");
+
     uint32_t t0 = millis();
 
     jdCmd(0x10);                        // 黑白平面：1=白，0=黑
