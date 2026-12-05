@@ -1,0 +1,69 @@
+name: Build InkSight 5.83 JD79686 (iDevice S3)
+
+# ESP32-S3 N16R8 (iDevice) + 5.83" 648x480 三色 (JD79686)
+# 产物：epd_583_jd79686_idevice_s3_firmware_merged.bin（烧 0x0）
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 安装 PlatformIO
+        run: |
+          python -m pip install --upgrade pip
+          pip install --upgrade platformio esptool
+
+      - name: 锁定 espressif32 版本
+        run: |
+          if grep -qE '^platform = espressif32$' firmware/platformio.ini; then
+            sed -i 's/^platform = espressif32$/platform = espressif32@6.9.0/' firmware/platformio.ini
+          fi
+
+      - name: 缓存
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            firmware/.pio
+          key: pio-583s3-${{ runner.os }}-${{ hashFiles('firmware/platformio.ini') }}
+          restore-keys: pio-583s3-${{ runner.os }}-
+
+      - name: 编译
+        working-directory: firmware
+        run: |
+          ENV=epd_583_jd79686_idevice_s3
+          pio run -e "$ENV" 2>&1 | tee build.log
+          test -f ".pio/build/$ENV/firmware.bin"
+
+      - name: 合并并收集
+        working-directory: firmware
+        run: |
+          ENV=epd_583_jd79686_idevice_s3
+          B=".pio/build/$ENV"
+          mkdir -p ../out
+          cp "$B/firmware.bin"   "../out/${ENV}_firmware.bin"
+          cp "$B/bootloader.bin" "../out/${ENV}_bootloader.bin"
+          cp "$B/partitions.bin" "../out/${ENV}_partitions.bin"
+          ARGS="0x0 $B/bootloader.bin 0x8000 $B/partitions.bin"
+          if [ -f "$B/boot_app0.bin" ]; then ARGS="$ARGS 0xe000 $B/boot_app0.bin"; fi
+          ARGS="$ARGS 0x10000 $B/firmware.bin"
+          python -m esptool --chip esp32s3 merge_bin \
+            -o "../out/${ENV}_firmware_merged.bin" \
+            --flash_mode dio --flash_freq 80m --flash_size 16MB $ARGS
+          ls -la ../out
+
+      - name: 上传
+        uses: actions/upload-artifact@v4
+        with:
+          name: inksight-583-s3
+          path: out/*
+          retention-days: 30
