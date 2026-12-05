@@ -1065,6 +1065,15 @@ static void jdDataBuf(const uint8_t *buf, int len) {
     digitalWrite(PIN_EPD_CS, HIGH);
 }
 
+static void jdProbe(const char *tag) {
+    Serial.printf("[EPD] probe %-10s BUSY=", tag);
+    for (int i = 0; i < 12; i++) {
+        Serial.printf("%d", digitalRead(PIN_EPD_BUSY));
+        delay(25);
+    }
+    Serial.println();
+}
+
 static bool jdWait(const char *tag, uint32_t timeoutMs) {
     uint32_t t0 = millis();
 #if defined(EPD_JD_BUSY_HIGH)
@@ -1113,18 +1122,26 @@ void epdInit() {
     digitalWrite(PIN_EPD_RST, HIGH); delay(50);
     jdWait("reset", 5000);
 
-    jdCmd(0x00); jdData(0x1F); jdData(0x0F);              // panel setting
-    jdCmd(0x01); jdData(0x07); jdData(0x07);              // power setting
+    jdProbe("after-reset");
+
+    // BLOZI 5.83" 3-colour responds to the UC8179 parameter set, not JD79686's.
+    // Proof: on the same iDevice + reverse FPC, UC8179 made BUSY stay low 18.9 s
+    // while the JD79686 set left BUSY untouched (all waits 0 ms).
+    jdCmd(0x00); jdData(0x0F);                             // PSR: LUT from OTP, BWR
+    jdCmd(0x01); jdData(0x07); jdData(0x07);               // PWR
                  jdData(0x3F); jdData(0x3F);
-    jdCmd(0x03); jdData(0x10); jdData(0x54); jdData(0x44); // power-off sequence
-    jdCmd(0x06); jdData(0x0F); jdData(0x0A); jdData(0x2F); // booster soft start
+    jdCmd(0x03); jdData(0x10); jdData(0x54); jdData(0x44); // PFS
+    jdCmd(0x06); jdData(0x0F); jdData(0x0A); jdData(0x2F); // BTST
                  jdData(0x25); jdData(0x22); jdData(0x2E); jdData(0x21);
     jdCmd(0x30); jdData(0x08);                             // PLL
-    jdCmd(0x50); jdData(0x37);                             // VCOM & data interval
+    jdCmd(0x50); jdData(0x77);                             // VCOM & data interval (UC8179)
     jdCmd(0x61); jdData(0x02); jdData(0x88);               // 648
                  jdData(0x01); jdData(0xE0);               // 480
-    jdCmd(0xE3); jdData(0x22);
+    jdCmd(0xE3); jdData(0x22);                             // PWS
+    jdCmd(0xE5); jdData(0x6E);                             // CCSET (3-colour)
+    jdProbe("before-PON");
     jdCmd(0x04);                                            // power on
+    jdProbe("after-PON");
     jdWait("power on", 15000);
 
     g_jd_ready = true;
@@ -1149,6 +1166,7 @@ void epdDisplay(const uint8_t *image) {
 
     jdCmd(0x12);                        // display refresh
     delay(10);
+    jdProbe("after-DRF");
     jdWait("refresh", 45000);
 
     Serial.printf("[EPD] refresh total %lu ms\n", (unsigned long)(millis() - t0));
