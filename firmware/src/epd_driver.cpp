@@ -1106,8 +1106,11 @@ void epdInit() {
 
     Serial.printf("[EPD] JD79686 5.83\" %dx%d, BUSY read=%d\n", JD_W, JD_H, digitalRead(PIN_EPD_BUSY));
 
-    digitalWrite(PIN_EPD_RST, LOW);  delay(20);
-    digitalWrite(PIN_EPD_RST, HIGH); delay(20);
+    // This panel needs RST held LOW for >=300 ms to actually reset (MicroPython
+    // bench test: 20 ms reset left the controller un-reset, so every later command
+    // was ignored and BUSY never went low -> "reset/power on/refresh ok 0 ms").
+    digitalWrite(PIN_EPD_RST, LOW);  delay(300);
+    digitalWrite(PIN_EPD_RST, HIGH); delay(50);
     jdWait("reset", 5000);
 
     jdCmd(0x00); jdData(0x1F); jdData(0x0F);              // panel setting
