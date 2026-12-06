@@ -1142,7 +1142,38 @@ static void jdInitPanel() {
 
 void epdInit() {
     if (g_jd_ready) return;
-    Serial.printf("[EPD] JD79686 5.83\" %dx%d, BUSY read=%d\n", JD_W, JD_H, digitalRead(PIN_EPD_BUSY));
+
+    Serial.println();
+    Serial.println("[EPD] ##################################");
+    Serial.println("[EPD] ##  JD583 C3 DIAG v3 bit-bang  ##");
+    Serial.println("[EPD] ##################################");
+
+    // Characterise the BUSY line: bare / pulled-up / pulled-down.
+    //   pu=0 pd=0 -> panel is hard-driving it LOW (busy, or shorted to GND)
+    //   pu=1 pd=0 -> floating, nothing is driving it
+    //   pu=1 pd=1 -> panel is driving it HIGH
+    pinMode(PIN_EPD_BUSY, INPUT);          delay(20);
+    const int b_bare = digitalRead(PIN_EPD_BUSY);
+    pinMode(PIN_EPD_BUSY, INPUT_PULLUP);   delay(20);
+    const int b_pu   = digitalRead(PIN_EPD_BUSY);
+    pinMode(PIN_EPD_BUSY, INPUT_PULLDOWN); delay(20);
+    const int b_pd   = digitalRead(PIN_EPD_BUSY);
+    pinMode(PIN_EPD_BUSY, INPUT_PULLUP);
+    Serial.printf("[EPD] BUSY bare=%d pullup=%d pulldown=%d\n", b_bare, b_pu, b_pd);
+    if (b_pu == 0 && b_pd == 0)      Serial.println("[EPD] => BUSY hard LOW (panel busy or shorted)");
+    else if (b_pu == 1 && b_pd == 0) Serial.println("[EPD] => BUSY floating (panel not driving)");
+    else if (b_pu == 1 && b_pd == 1) Serial.println("[EPD] => BUSY hard HIGH (panel idle)");
+    else                              Serial.println("[EPD] => BUSY ambiguous");
+
+    // RST low, sample BUSY across the whole 300 ms window.
+    digitalWrite(PIN_EPD_RST, LOW);
+    Serial.print("[EPD] RST-low 300ms BUSY:");
+    for (int i = 0; i < 10; i++) {
+        Serial.printf("%d", digitalRead(PIN_EPD_BUSY));
+        delay(30);
+    }
+    Serial.println();
+
     jdInitPanel();
     g_jd_ready = true;
     Serial.println("[EPD] JD79686 ready");
