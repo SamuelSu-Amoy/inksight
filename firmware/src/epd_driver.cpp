@@ -1122,18 +1122,19 @@ static void jdInitPanel() {
     jdWait("reset", 5000);
     jdProbe("after-reset");
 
-    jdCmd(0x00); jdData(0x0F);                             // PSR: LUT from OTP, BWR
-    jdCmd(0x01); jdData(0x07); jdData(0x07);               // PWR
+    // Parameter set copied verbatim from the InkBoard build that is confirmed to
+    // light this exact panel on ESP32-C3 (epd_driver_uc8179.cpp @ f1591b69f7).
+    // The previous set carried JD79686 booster values (0x03 / 0x06 / 0x30 / 0xE3 /
+    // 0xE5); 0x06 BTST rewrites the booster configuration, which left the panel
+    // refreshing for 18 s with no usable high voltage -> BUSY normal, picture blank.
+    jdCmd(0x01); jdData(0x07); jdData(0x07);               // PWRSET
                  jdData(0x3F); jdData(0x3F);
-    jdCmd(0x03); jdData(0x10); jdData(0x54); jdData(0x44); // PFS
-    jdCmd(0x06); jdData(0x0F); jdData(0x0A); jdData(0x2F); // BTST
-                 jdData(0x25); jdData(0x22); jdData(0x2E); jdData(0x21);
-    jdCmd(0x30); jdData(0x08);                             // PLL
-    jdCmd(0x50); jdData(0x77);                             // VCOM & data interval
-    jdCmd(0x61); jdData(0x02); jdData(0x88);               // 648
-                 jdData(0x01); jdData(0xE0);               // 480
-    jdCmd(0xE3); jdData(0x22);                             // PWS
-    jdCmd(0xE5); jdData(0x6E);                             // CCSET (3-colour)
+    jdCmd(0x00); jdData(0x0F);                             // PSR: LUT from OTP, BWR
+    jdCmd(0x61); jdData(JD_W >> 8); jdData(JD_W & 0xFF);   // TRES 648
+                 jdData(JD_H >> 8); jdData(JD_H & 0xFF);   //      480
+    jdCmd(0x15); jdData(0x00);                             // DUSPI
+    jdCmd(0x50); jdData(0x77);                             // CDI
+    jdCmd(0x60); jdData(0x22);                             // TCON
     jdCmd(0x04);                                            // PON
     jdProbe("after-PON");
     jdWait("power on", 15000);
@@ -1159,16 +1160,20 @@ void epdDisplay(const uint8_t *image) {
     jdCmd(0x10);                        // 黑白平面：1=白，0=黑
     jdDataBuf(image, JD_LEN);
 
-    jdCmd(0x13);                        // 红色平面：1=红，整片 0 = 不出红
+    jdCmd(0x13);                        // colour plane: UC8179 DTM2 is active-low,
+                                        // 0 = red, 1 = no colour -> 0xFF = no red
     for (int i = 0; i < JD_LEN; i += 4096) {
         int n = (JD_LEN - i > 4096) ? 4096 : (JD_LEN - i);
-        jdDataFill(0x00, n);
+        jdDataFill(0xFF, n);
     }
 
     jdCmd(0x12);                        // display refresh
-    delay(10);
+    delay(100);
     jdProbe("after-DRF");
     jdWait("refresh", 45000);
+
+    jdCmd(0x02);                        // POF: power off, as InkBoard does after each refresh
+    jdWait("power off", 10000);
 
     Serial.printf("[EPD] refresh total %lu ms\n", (unsigned long)(millis() - t0));
 }
