@@ -1,5 +1,6 @@
 #include "epd_driver.h"
 #include "config.h"
+#include <SPI.h>
 
 #if defined(EPD_PANEL_42_SSD1683_BW) || defined(EPD_PANEL_42_DKE_RY683) || defined(EPD_PANEL_42_GDEM042F52)
 
@@ -1026,19 +1027,24 @@ void epdSleep() {
 #define JD_ROW_BYTES  ((JD_W + 7) / 8)          // 81
 #define JD_LEN        (JD_ROW_BYTES * JD_H)     // 38880
 
+// Hardware SPI, same bus configuration the working 4.2" InkSight build and the
+// InkBoard 5.83 build use (SPI_MODE0, MSB first). The previous bit-bang loop never
+// worked on the C3 while GxEPD2 on the very same pins drives a 4.2" panel fine, so
+// the bus itself is proven -- only the software-toggling was the odd one out.
+#ifndef JD_SPI_HZ
+#define JD_SPI_HZ 4000000
+#endif
+
 static void jdByte(uint8_t b) {
-    for (int i = 0; i < 8; i++) {
-        digitalWrite(PIN_EPD_MOSI, (b & 0x80) ? HIGH : LOW);
-        b <<= 1;
-        digitalWrite(PIN_EPD_SCK, HIGH);
-        digitalWrite(PIN_EPD_SCK, LOW);
-    }
+    SPI.transfer(b);          // transaction must be opened by the caller
 }
 
 static void jdCmd(uint8_t c) {
     digitalWrite(PIN_EPD_DC, LOW);
     digitalWrite(PIN_EPD_CS, LOW);
+    SPI.beginTransaction(SPISettings(JD_SPI_HZ, MSBFIRST, SPI_MODE0));
     jdByte(c);
+    SPI.endTransaction();
     digitalWrite(PIN_EPD_CS, HIGH);
     delayMicroseconds(20);
 }
@@ -1046,7 +1052,9 @@ static void jdCmd(uint8_t c) {
 static void jdData(uint8_t d) {
     digitalWrite(PIN_EPD_DC, HIGH);
     digitalWrite(PIN_EPD_CS, LOW);
+    SPI.beginTransaction(SPISettings(JD_SPI_HZ, MSBFIRST, SPI_MODE0));
     jdByte(d);
+    SPI.endTransaction();
     digitalWrite(PIN_EPD_CS, HIGH);
     delayMicroseconds(20);
 }
@@ -1054,14 +1062,18 @@ static void jdData(uint8_t d) {
 static void jdDataFill(uint8_t v, int len) {
     digitalWrite(PIN_EPD_DC, HIGH);
     digitalWrite(PIN_EPD_CS, LOW);
+    SPI.beginTransaction(SPISettings(JD_SPI_HZ, MSBFIRST, SPI_MODE0));
     for (int i = 0; i < len; i++) jdByte(v);
+    SPI.endTransaction();
     digitalWrite(PIN_EPD_CS, HIGH);
 }
 
 static void jdDataBuf(const uint8_t *buf, int len) {
     digitalWrite(PIN_EPD_DC, HIGH);
     digitalWrite(PIN_EPD_CS, LOW);
+    SPI.beginTransaction(SPISettings(JD_SPI_HZ, MSBFIRST, SPI_MODE0));
     for (int i = 0; i < len; i++) jdByte(buf[i]);
+    SPI.endTransaction();
     digitalWrite(PIN_EPD_CS, HIGH);
 }
 
@@ -1382,6 +1394,11 @@ void gpioInit() {
     // GPIO13 is the EPD DC line on this board, so SPI must never fall back to it as
     // the default FSPI MISO. GPIO21 is unused and only acts as a no-connect input.
     SPI.begin(PIN_EPD_SCK, 21, PIN_EPD_MOSI, PIN_EPD_CS);
+#elif defined(BOARD_PROFILE_ESP32_C3) || defined(BOARD_PROFILE_ESP32_C3_WROOM02)
+    // ESP32-C3 FSPI defaults are SCK=4, MISO=5, MOSI=6, CS=7. Passing -1 for MISO
+    // makes SPI.begin() fail on this chip ("SPI Does not have default pins on
+    // ESP32C3"), so supply GPIO5 -- it is unused by the panel anyway.
+    SPI.begin(PIN_EPD_SCK, 5, PIN_EPD_MOSI, PIN_EPD_CS);
 #else
     SPI.begin(PIN_EPD_SCK, -1, PIN_EPD_MOSI, PIN_EPD_CS);
 #endif
