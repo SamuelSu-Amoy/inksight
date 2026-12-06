@@ -1110,23 +1110,18 @@ void gpioInit() {
     digitalWrite(PIN_EPD_MOSI, LOW);
 }
 
-void epdInit() {
-    if (g_jd_ready) return;
-
-    Serial.printf("[EPD] JD79686 5.83\" %dx%d, BUSY read=%d\n", JD_W, JD_H, digitalRead(PIN_EPD_BUSY));
-
-    // This panel needs RST held LOW for >=300 ms to actually reset (MicroPython
-    // bench test: 20 ms reset left the controller un-reset, so every later command
-    // was ignored and BUSY never went low -> "reset/power on/refresh ok 0 ms").
+// Full hardware sequence: reset -> parameters -> PON.
+// Deliberately WITHOUT the g_jd_ready short-circuit, because the working reference
+// (InkBoard on ESP32-C3) re-runs this whole sequence on every single refresh.
+// Doing it only once at boot means the booster has long auto-powered-down by the
+// time DRF runs, and a bare extra PON re-issues power while the panel is already
+// powered, which wedges the controller (observed: DRF no longer even pulls BUSY).
+static void jdInitPanel() {
     digitalWrite(PIN_EPD_RST, LOW);  delay(300);
     digitalWrite(PIN_EPD_RST, HIGH); delay(50);
     jdWait("reset", 5000);
-
     jdProbe("after-reset");
 
-    // BLOZI 5.83" 3-colour responds to the UC8179 parameter set, not JD79686's.
-    // Proof: on the same iDevice + reverse FPC, UC8179 made BUSY stay low 18.9 s
-    // while the JD79686 set left BUSY untouched (all waits 0 ms).
     jdCmd(0x00); jdData(0x0F);                             // PSR: LUT from OTP, BWR
     jdCmd(0x01); jdData(0x07); jdData(0x07);               // PWR
                  jdData(0x3F); jdData(0x3F);
@@ -1134,16 +1129,20 @@ void epdInit() {
     jdCmd(0x06); jdData(0x0F); jdData(0x0A); jdData(0x2F); // BTST
                  jdData(0x25); jdData(0x22); jdData(0x2E); jdData(0x21);
     jdCmd(0x30); jdData(0x08);                             // PLL
-    jdCmd(0x50); jdData(0x77);                             // VCOM & data interval (UC8179)
+    jdCmd(0x50); jdData(0x77);                             // VCOM & data interval
     jdCmd(0x61); jdData(0x02); jdData(0x88);               // 648
                  jdData(0x01); jdData(0xE0);               // 480
     jdCmd(0xE3); jdData(0x22);                             // PWS
     jdCmd(0xE5); jdData(0x6E);                             // CCSET (3-colour)
-    jdProbe("before-PON");
-    jdCmd(0x04);                                            // power on
+    jdCmd(0x04);                                            // PON
     jdProbe("after-PON");
     jdWait("power on", 15000);
+}
 
+void epdInit() {
+    if (g_jd_ready) return;
+    Serial.printf("[EPD] JD79686 5.83\" %dx%d, BUSY read=%d\n", JD_W, JD_H, digitalRead(PIN_EPD_BUSY));
+    jdInitPanel();
     g_jd_ready = true;
     Serial.println("[EPD] JD79686 ready");
 }
@@ -1151,16 +1150,9 @@ void epdInit() {
 void epdInitFast() { epdInit(); }
 
 void epdDisplay(const uint8_t *image) {
-    epdInit();
-
-    // Re-power right before every refresh. epdInit() only powers the panel once
-    // (g_jd_ready short-circuits), and by the time we get here the caller may have
-    // spent seconds on LittleFS/WiFi, during which the booster auto-powers-down.
-    // DRF still runs its LUT timer (~18 s BUSY) without high voltage, which is why
-    // the log looked healthy while the panel never changed.
-    jdCmd(0x04);                        // PON (idempotent on UC8179)
-    delay(600);
-    jdProbe("re-PON");
+    // Rebuild the panel from scratch on every refresh, exactly like the working
+    // InkBoard/C3 pipeline: reset -> params -> PON -> data -> DRF, back to back.
+    jdInitPanel();
 
     uint32_t t0 = millis();
 
