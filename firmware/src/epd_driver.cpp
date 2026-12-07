@@ -1175,28 +1175,8 @@ void epdInit() {
 
     Serial.println();
     Serial.println("[EPD] ##################################");
-    Serial.println("[EPD] ##    JD583 C3 BUSY WATCH v5   ##");
+    Serial.println("[EPD] ##  JD79686 FITI v6 hardware SPI ##");
     Serial.println("[EPD] ##################################");
-
-    // 20 s live BUSY watch. Wiggle / press the FPC on the adapter while this runs:
-    //   bare/pull-up changing  -> contact is intermittent (FPC seating)
-    //   all three stuck        -> line never driven, panel not powered
-    Serial.println("[EPD] >>> 20s BUSY watch: press & wiggle the FPC now <<<");
-    for (int i = 0; i < 40; i++) {
-        pinMode(PIN_EPD_BUSY, INPUT);
-        delay(2);
-        const int v_bare = digitalRead(PIN_EPD_BUSY);
-        pinMode(PIN_EPD_BUSY, INPUT_PULLDOWN);
-        delay(2);
-        const int v_pd = digitalRead(PIN_EPD_BUSY);
-        pinMode(PIN_EPD_BUSY, INPUT_PULLUP);
-        delay(2);
-        const int v_pu = digitalRead(PIN_EPD_BUSY);
-        Serial.printf("[WATCH] %02d bare=%d pd=%d pu=%d\n", i, v_bare, v_pd, v_pu);
-        delay(450);
-    }
-    pinMode(PIN_EPD_BUSY, INPUT_PULLUP);
-    Serial.println("[EPD] >>> watch done, continuing normal init <<<");
 
     // Characterise the BUSY line: bare / pulled-up / pulled-down.
     //   pu=0 pd=0 -> panel is hard-driving it LOW (busy, or shorted to GND)
