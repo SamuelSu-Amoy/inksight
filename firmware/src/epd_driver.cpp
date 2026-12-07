@@ -1129,25 +1129,43 @@ void gpioInit() {
 // time DRF runs, and a bare extra PON re-issues power while the panel is already
 // powered, which wedges the controller (observed: DRF no longer even pulls BUSY).
 static void jdInitPanel() {
-    digitalWrite(PIN_EPD_RST, LOW);  delay(300);
-    digitalWrite(PIN_EPD_RST, HIGH); delay(50);
+    // Reset per the FITI reference: RST low 100 ms, high 100 ms.
+    digitalWrite(PIN_EPD_RST, LOW);  delay(100);
+    digitalWrite(PIN_EPD_RST, HIGH); delay(100);
     jdWait("reset", 5000);
     jdProbe("after-reset");
 
-    // Parameter set copied verbatim from the InkBoard build that is confirmed to
-    // light this exact panel on ESP32-C3 (epd_driver_uc8179.cpp @ f1591b69f7).
-    // The previous set carried JD79686 booster values (0x03 / 0x06 / 0x30 / 0xE3 /
-    // 0xE5); 0x06 BTST rewrites the booster configuration, which left the panel
-    // refreshing for 18 s with no usable high voltage -> BUSY normal, picture blank.
-    jdCmd(0x01); jdData(0x07); jdData(0x07);               // PWRSET
-                 jdData(0x3F); jdData(0x3F);
-    jdCmd(0x00); jdData(0x0F);                             // PSR: LUT from OTP, BWR
+    // ---------------------------------------------------------------------
+    // FITI JD79686 reference sequence (2024-09-26), via avanx/Moulin-EPDPanel
+    // src/epd/ctrl/jd79686.c and cross-checked against Seeed-Studio/Seeed_GFX2
+    // Driver_JD79686B.cpp -- the first six commands are identical in both:
+    //   0x4D=0x55 0xA6=0x38 0xB4=0x5D 0xB6=0x80 0xB7=0x00 0xF7=0x02
+    //
+    // Everything used before this was JD79665 (0x4D=0x78, BTST 0x0F 0x8B 0x93
+    // 0xA1) or UC8179 (0x01/0x15/0x50=0x77/0x60=0x22). Neither drives a real
+    // JD79686: this controller needs 0xA6/0xB4/0xB6/0xB7/0xF7/0xE8/0x62 and a
+    // completely different BTST/OSC/CDI/TCON set.
+    // ---------------------------------------------------------------------
+    jdCmd(0x4D); jdData(0x55);
+    jdCmd(0xA6); jdData(0x38);
+    jdCmd(0xB4); jdData(0x5D);
+    jdCmd(0xB6); jdData(0x80);
+    jdCmd(0xB7); jdData(0x00);
+    jdCmd(0xF7); jdData(0x02);
+    jdCmd(0xE0); jdData(0x01);
+    jdCmd(0x00); jdData(0x9F); jdData(0x0D);               // PSR
+    jdCmd(0x06); jdData(0x57); jdData(0x24); jdData(0x28); // BTST
+                 jdData(0x32); jdData(0x08); jdData(0x48);
+    jdCmd(0x30); jdData(0x3C);                             // OSC
+    jdCmd(0x50); jdData(0x47);                             // CDI (VCOM/data interval)
+    jdCmd(0x60); jdData(0x31);                             // TCON
     jdCmd(0x61); jdData(JD_W >> 8); jdData(JD_W & 0xFF);   // TRES 648
                  jdData(JD_H >> 8); jdData(JD_H & 0xFF);   //      480
-    jdCmd(0x15); jdData(0x00);                             // DUSPI
-    jdCmd(0x50); jdData(0x77);                             // CDI
-    jdCmd(0x60); jdData(0x22);                             // TCON
+    jdCmd(0x62); jdData(0x00); jdData(0x00); jdData(0x00); jdData(0x00);
+    jdCmd(0xE8); jdData(0x01);
+
     jdCmd(0x04);                                            // PON
+    delay(200);                                             // vendor: let rails start
     jdProbe("after-PON");
     jdWait("power on", 15000);
 }
@@ -1235,8 +1253,11 @@ void epdDisplay(const uint8_t *image) {
     jdProbe("after-DRF");
     jdWait("refresh", 45000);
 
-    jdCmd(0x02);                        // POF: power off, as InkBoard does after each refresh
+    jdCmd(0x02);                        // POF
+    delay(60);
     jdWait("power off", 10000);
+    jdCmd(0x07); jdData(0xA5);          // deep sleep, as the reference does
+    delay(60);
 
     Serial.printf("[EPD] refresh total %lu ms\n", (unsigned long)(millis() - t0));
 }
