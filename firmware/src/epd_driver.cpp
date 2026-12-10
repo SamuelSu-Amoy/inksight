@@ -1007,9 +1007,9 @@ void epdSleep() {
     g_uc_ready = false;
 }
 
-#elif defined(EPD_PANEL_583_JD79686)
+#elif defined(EPD_PANEL_583_JD79686) || defined(EPD_PANEL_583_JD79665)
 // ═════════════════════════════════════════════════════════════
-// 5.83" 648x480 三色（JD79686）裸驱动 —— 软件 SPI
+// 5.83" 648x480 裸驱动：JD79686 三色 / JD79665 四色（硬件 SPI）
 //
 // JD79xxx 属于 UC81xx 指令家族（社区归类：JD79665/JD79668 为 UC81xx 扩展），
 // 所以这里按 UC8179 5.83 三色的标准序列写，寄存器：
@@ -1146,6 +1146,27 @@ static void jdInitPanel() {
     // JD79686: this controller needs 0xA6/0xB4/0xB6/0xB7/0xF7/0xE8/0x62 and a
     // completely different BTST/OSC/CDI/TCON set.
     // ---------------------------------------------------------------------
+#if defined(EPD_PANEL_583_JD79665)
+    // JD79665 quad-colour (B/W/Y/R). Single 2bpp plane written through DTM1.
+    // Sequence taken from EPD-nRF5 via InkBoard epd_driver_jd79665.cpp, which is
+    // the 5.83" variant of that driver (GSST 0x65 = 00 10 00 00).
+    jdCmd(0x4D); jdData(0x78);
+    jdCmd(0x00); jdData(0x2F); jdData(0x29);               // PSR
+    jdCmd(0x06); jdData(0x0F); jdData(0x8B);               // BTST
+                 jdData(0x93); jdData(0xA1);
+    jdCmd(0x41); jdData(0x00);                             // TSE
+    jdCmd(0x50); jdData(0x37);                             // CDI
+    jdCmd(0x60); jdData(0x02); jdData(0x02);               // TCON
+    jdCmd(0x61); jdData(JD_W >> 8); jdData(JD_W & 0xFF);   // TRES
+                 jdData(JD_H >> 8); jdData(JD_H & 0xFF);
+    jdCmd(0x62); jdData(0x98); jdData(0x98); jdData(0x98); jdData(0x75);
+                 jdData(0xCA); jdData(0xB2); jdData(0x98); jdData(0x7E);
+    jdCmd(0x65); jdData(0x00); jdData(0x10); jdData(0x00); jdData(0x00); // GSST 5.83"
+    jdCmd(0xE7); jdData(0x1C);
+    jdCmd(0xE3); jdData(0x00);                             // PWS
+    jdCmd(0xE9); jdData(0x01);
+    jdCmd(0x30); jdData(0x08);                             // PLL
+#else
     jdCmd(0x4D); jdData(0x55);
     jdCmd(0xA6); jdData(0x38);
     jdCmd(0xB4); jdData(0x5D);
@@ -1163,6 +1184,7 @@ static void jdInitPanel() {
                  jdData(JD_H >> 8); jdData(JD_H & 0xFF);   //      480
     jdCmd(0x62); jdData(0x00); jdData(0x00); jdData(0x00); jdData(0x00);
     jdCmd(0xE8); jdData(0x01);
+#endif
 
     jdCmd(0x04);                                            // PON
     delay(200);                                             // vendor: let rails start
@@ -1218,6 +1240,47 @@ void epdDisplay(const uint8_t *image) {
 
     uint32_t t0 = millis();
 
+#if defined(EPD_PANEL_583_JD79665)
+    // Full-panel window (0x83), then one 2bpp plane through DTM1 (0x10).
+    // Code map: 00 black, 01 white, 10 yellow, 11 red.
+    {
+        const uint8_t win[9] = {
+            0x00, 0x00, (uint8_t)((JD_W - 1) >> 8), (uint8_t)((JD_W - 1) & 0xFF),
+            0x00, 0x00, (uint8_t)((JD_H - 1) >> 8), (uint8_t)((JD_H - 1) & 0xFF), 0x01
+        };
+        digitalWrite(PIN_EPD_DC, LOW);
+        digitalWrite(PIN_EPD_CS, LOW);
+        SPI.beginTransaction(SPISettings(JD_SPI_HZ, MSBFIRST, SPI_MODE0));
+        SPI.transfer(0x83);
+        digitalWrite(PIN_EPD_DC, HIGH);
+        for (int i = 0; i < 9; i++) SPI.transfer(win[i]);
+        SPI.endTransaction();
+        digitalWrite(PIN_EPD_CS, HIGH);
+        delayMicroseconds(20);
+    }
+
+    jdCmd(0x10);                        // DTM1
+    {
+        static const uint8_t T[16] = {
+            0x00, 0x01, 0x04, 0x05, 0x10, 0x11, 0x14, 0x15,
+            0x40, 0x41, 0x44, 0x45, 0x50, 0x51, 0x54, 0x55
+        };
+        digitalWrite(PIN_EPD_DC, HIGH);
+        digitalWrite(PIN_EPD_CS, LOW);
+        SPI.beginTransaction(SPISettings(JD_SPI_HZ, MSBFIRST, SPI_MODE0));
+        for (int r = 0; r < JD_H; r++) {
+            const uint8_t *row = image + (size_t)r * JD_ROW_BYTES;
+            for (int i = 0; i < JD_ROW_BYTES; i++) {
+                SPI.transfer(T[row[i] >> 4]);
+                SPI.transfer(T[row[i] & 0x0F]);
+            }
+        }
+        SPI.endTransaction();
+        digitalWrite(PIN_EPD_CS, HIGH);
+    }
+
+    jdCmd(0x12); jdData(0x00);          // DRF
+#else
     jdCmd(0x10);                        // 黑白平面：1=白，0=黑
     jdDataBuf(image, JD_LEN);
 
@@ -1229,6 +1292,7 @@ void epdDisplay(const uint8_t *image) {
     }
 
     jdCmd(0x12);                        // display refresh
+#endif
     delay(100);
     jdProbe("after-DRF");
     jdWait("refresh", 45000);
