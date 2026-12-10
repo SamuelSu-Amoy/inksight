@@ -5,6 +5,15 @@ name: Build InkSight 5.83 JD79686
 
 on:
   workflow_dispatch:
+    inputs:
+      env:
+        description: '目标屏幕 env'
+        required: true
+        default: 'epd_583_jd79686_c3_promini'
+        type: choice
+        options:
+          - epd_583_jd79686_c3_promini
+          - epd_583_jd79665_c3_promini
 
 jobs:
   build:
@@ -42,13 +51,13 @@ jobs:
       - name: 编译
         working-directory: firmware
         run: |
-          ENV=epd_583_jd79686_c3_promini
+          ENV=${{ inputs.env }}
           pio run -e "$ENV" 2>&1 | tee build.log
 
       - name: 合并并收集
         working-directory: firmware
         run: |
-          ENV=epd_583_jd79686_c3_promini
+          ENV=${{ inputs.env }}
           B=".pio/build/$ENV"
           mkdir -p ../out
           cp "$B/firmware.bin"   "../out/${ENV}_firmware.bin"
@@ -65,6 +74,6 @@ jobs:
       - name: 上传
         uses: actions/upload-artifact@v4
         with:
-          name: inksight-583-jd79686
+          name: inksight-583-${{ inputs.env }}
           path: out/*
           retention-days: 30
