@@ -5,6 +5,15 @@ name: Build InkSight 5.83 JD79686 (iDevice S3)
 
 on:
   workflow_dispatch:
+    inputs:
+      env:
+        description: '目标屏幕 env'
+        required: true
+        default: 'epd_583_jd79686_idevice_s3'
+        type: choice
+        options:
+          - epd_583_jd79686_idevice_s3
+          - epd_583_jd79665_idevice_s3
 
 jobs:
   build:
@@ -40,14 +49,14 @@ jobs:
       - name: 编译
         working-directory: firmware
         run: |
-          ENV=epd_583_jd79686_idevice_s3
+          ENV=${{ inputs.env }}
           pio run -e "$ENV" 2>&1 | tee build.log
           test -f ".pio/build/$ENV/firmware.bin"
 
       - name: 合并并收集
         working-directory: firmware
         run: |
-          ENV=epd_583_jd79686_idevice_s3
+          ENV=${{ inputs.env }}
           B=".pio/build/$ENV"
           mkdir -p ../out
           cp "$B/firmware.bin"   "../out/${ENV}_firmware.bin"
@@ -64,6 +73,6 @@ jobs:
       - name: 上传
         uses: actions/upload-artifact@v4
         with:
-          name: inksight-583-s3
+          name: inksight-583-s3-${{ inputs.env }}
           path: out/*
           retention-days: 30
