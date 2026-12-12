@@ -81,6 +81,9 @@
 #define PIN_EPD_DC     13
 #define PIN_EPD_RST    14
 #define PIN_EPD_BUSY   15
+// DC=GPIO13 is the S3 FSPI default MISO; a spare pin must stand in for MISO or
+// SPI.begin() claims GPIO13 and the DC line stops working.
+#define PIN_EPD_MISO   21
 #define PIN_BAT_ADC    4
 #define PIN_CFG_BTN    0
 #define PIN_LED        -1
