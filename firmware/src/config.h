@@ -134,7 +134,10 @@ bool ensureColorBuf();
 #endif
 
 // ── Refresh strategy ─────────────────────────────────────────
-static const int FULL_REFRESH_INTERVAL = 10;  // Full refresh every N updates to clear ghosting
+// Full refresh on EVERY update. The fast path (0xC7 + temperature LUT) leaves
+// visible ghosting on 4.2" panels after a few cycles; a full refresh only costs
+// 2-3 s on 1-bit panels, so there is nothing to gain by skipping it.
+static const int FULL_REFRESH_INTERVAL = 1;
 
 // ── Config defaults ─────────────────────────────────────────
 static const char *DEFAULT_SERVER  = "";  // Must be set via captive portal
