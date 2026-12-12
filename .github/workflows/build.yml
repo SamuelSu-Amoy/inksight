@@ -16,6 +16,7 @@ on:
           - epd_42_wsv2_ssd1683_yd_s3_n16r8    # 4.2" 微雪 V2 SSD1683 · YD S3
           # ── ESP32-C3 ──
           - epd_42_wsv2_ssd1683_c3_promini     # 4.2" 微雪 V2 SSD1683 · C3
+          - epd_42_gxepd2_gdey042t81_ssd1683_c3_promini  # 4.2" GDEY042T81 SSD1683 · GxEPD2 · C3
           - epd_42_depg0420ry683_ssd1683_c3_promini  # 4.2" DKE RY683 · C3
           - epd_29_c3_promini                  # 2.9" 296x128 · C3
           - epd_583_uc8179_c3_promini          # 5.83" UC8179 · C3
