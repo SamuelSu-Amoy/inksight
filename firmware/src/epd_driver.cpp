@@ -1007,7 +1007,196 @@ void epdSleep() {
     g_uc_ready = false;
 }
 
-#elif defined(EPD_PANEL_583_JD79686) || defined(EPD_PANEL_583_JD79665)
+#elif defined(EPD_PANEL_583_JD79665)
+// ═════════════════════════════════════════════════════════════
+// 5.83" 648x480 四色（JD79665）—— 逐行照搬 InkBoard 原装实现
+// InkBoard firmware/src/epd_driver_jd79665.cpp (linchbeta/inkboard)
+// 该组合（原装驱动 + iDevice 引脚）已实测点亮，因此这里不做任何"优化"。
+//   PSR 2F 29 / BTST 0F 8B 93 A1 / TSE 41 00 / CDI 37 / TCON 02 02
+//   TRES / 0x62 / GSST 00 10 00 00 / E7 1C / E3 00 / E9 01 / PLL 08 / PON
+//   每帧：0x83 全窗 -> 0x10 逐行 2bpp -> 0x12 00 -> 0x02 00 -> 0x07 A5
+// ═════════════════════════════════════════════════════════════
+#include <SPI.h>
+
+#ifndef JD65_SPI_HZ
+#define JD65_SPI_HZ 4000000
+#endif
+
+#define JD65_W EPD_WIDTH
+#define JD65_H EPD_HEIGHT
+
+static void jd65Begin(bool data_mode) {
+    digitalWrite(PIN_EPD_DC, data_mode ? HIGH : LOW);
+    digitalWrite(PIN_EPD_CS, LOW);
+    SPI.beginTransaction(SPISettings(JD65_SPI_HZ, MSBFIRST, SPI_MODE0));
+}
+static void jd65End() {
+    SPI.endTransaction();
+    digitalWrite(PIN_EPD_CS, HIGH);
+}
+static void jd65Cmd(uint8_t c) {
+    jd65Begin(false);
+    SPI.transfer(c);
+    jd65End();
+}
+static void jd65CmdData(uint8_t c, std::initializer_list<uint8_t> d) {
+    jd65Cmd(c);
+    jd65Begin(true);
+    for (uint8_t b : d) SPI.transfer(b);
+    jd65End();
+}
+static void jd65WaitBusy(const char *what, unsigned long timeout_ms = 30000) {
+    delay(5);
+    const unsigned long t0 = millis();
+    while (digitalRead(PIN_EPD_BUSY) == LOW) {
+        delay(5);
+        if (millis() - t0 > timeout_ms) {
+            Serial.printf("[EPD-JD79665] %s: busy timeout\n", what);
+            return;
+        }
+    }
+    if (millis() - t0 > 100) Serial.printf("[EPD-JD79665] %s: busy %lums\n", what, millis() - t0);
+}
+static void jd65Reset() {
+    digitalWrite(PIN_EPD_RST, HIGH); delay(50);
+    digitalWrite(PIN_EPD_RST, LOW);  delay(50);
+    digitalWrite(PIN_EPD_RST, HIGH); delay(50);
+    jd65WaitBusy("reset", 5000);
+}
+static bool s_jd65Spi = false;
+static bool s_jd65Asleep = true;
+
+void gpioInit() {
+    pinMode(PIN_EPD_BUSY, INPUT);
+    pinMode(PIN_EPD_RST, OUTPUT);
+    pinMode(PIN_EPD_DC, OUTPUT);
+    pinMode(PIN_EPD_CS, OUTPUT);
+    pinMode(PIN_EPD_SCK, OUTPUT);
+    pinMode(PIN_EPD_MOSI, OUTPUT);
+    pinMode(PIN_CFG_BTN, INPUT_PULLUP);
+    digitalWrite(PIN_EPD_RST, HIGH);
+    digitalWrite(PIN_EPD_CS, HIGH);
+    digitalWrite(PIN_EPD_SCK, LOW);
+}
+
+static void jd65StartSpi() {
+    if (s_jd65Spi) return;
+#if defined(BOARD_PROFILE_IDEVICE_S3)
+    // DC=GPIO13 is the S3 FSPI default MISO; hand SPI the spare GPIO21 instead.
+    SPI.begin(PIN_EPD_SCK, PIN_EPD_MISO, PIN_EPD_MOSI, PIN_EPD_CS);
+#elif defined(BOARD_PROFILE_ESP32_C3)
+    SPI.begin(PIN_EPD_SCK, (PIN_LED == 3) ? 5 : 3, PIN_EPD_MOSI, PIN_EPD_CS);
+#elif defined(BOARD_PROFILE_YD_ESP32_S3_N16R8)
+    SPI.begin(PIN_EPD_SCK, 13, PIN_EPD_MOSI, PIN_EPD_CS);
+#else
+    SPI.begin(PIN_EPD_SCK, -1, PIN_EPD_MOSI, PIN_EPD_CS);
+#endif
+    s_jd65Spi = true;
+}
+
+static void jd65Window() {
+    jd65CmdData(0x83, {0x00, 0x00, (uint8_t)((JD65_W - 1) >> 8), (uint8_t)((JD65_W - 1) & 0xFF),
+                       0x00, 0x00, (uint8_t)((JD65_H - 1) >> 8), (uint8_t)((JD65_H - 1) & 0xFF), 0x01});
+}
+
+static void jd65ControllerInit() {
+    jd65StartSpi();
+    jd65Reset();
+    jd65CmdData(0x4D, {0x78});
+    jd65CmdData(0x00, {0x2F, 0x29});
+    jd65CmdData(0x06, {0x0F, 0x8B, 0x93, 0xA1});
+    jd65CmdData(0x41, {0x00});
+    jd65CmdData(0x50, {0x37});
+    jd65CmdData(0x60, {0x02, 0x02});
+    jd65CmdData(0x61, {(uint8_t)(JD65_W >> 8), (uint8_t)(JD65_W & 0xFF),
+                       (uint8_t)(JD65_H >> 8), (uint8_t)(JD65_H & 0xFF)});
+    jd65CmdData(0x62, {0x98, 0x98, 0x98, 0x75, 0xCA, 0xB2, 0x98, 0x7E});
+    jd65CmdData(0x65, {0x00, 0x10, 0x00, 0x00});
+    jd65CmdData(0xE7, {0x1C});
+    jd65CmdData(0xE3, {0x00});
+    jd65CmdData(0xE9, {0x01});
+    jd65CmdData(0x30, {0x08});
+    jd65Cmd(0x04);
+    jd65WaitBusy("PON", 5000);
+    s_jd65Asleep = false;
+}
+
+static void jd65RefreshAndSleep() {
+    Serial.println("[EPD-JD79665] refresh");
+    jd65Window();
+    jd65CmdData(0x12, {0x00});
+    jd65WaitBusy("DRF", 60000);
+    jd65CmdData(0x02, {0x00});
+    jd65WaitBusy("POF", 5000);
+    delay(100);
+    jd65CmdData(0x07, {0xA5});
+    s_jd65Asleep = true;
+}
+
+static void jd65FrameBegin() {
+    jd65ControllerInit();
+    jd65Window();
+    jd65Cmd(0x10);
+}
+
+static void jd65WriteRow2bpp(const uint8_t *row2bpp) {
+    jd65Begin(true);
+    for (int i = 0; i < JD65_W / 4; i++) SPI.transfer(row2bpp[i]);
+    jd65End();
+}
+
+// 1bpp (1 = white, MSB first) -> 2bpp black(00) / white(01)
+static void jd65WriteRow1bpp(const uint8_t *row1bpp) {
+    static const uint8_t T[16] = {
+        0x00, 0x01, 0x04, 0x05, 0x10, 0x11, 0x14, 0x15,
+        0x40, 0x41, 0x44, 0x45, 0x50, 0x51, 0x54, 0x55
+    };
+    jd65Begin(true);
+    for (int i = 0; i < JD65_W / 8; i++) {
+        SPI.transfer(T[row1bpp[i] >> 4]);
+        SPI.transfer(T[row1bpp[i] & 0x0F]);
+    }
+    jd65End();
+}
+
+void epdInit() { jd65ControllerInit(); }
+void epdInitFast() { epdInit(); }
+
+void epdDisplay(const uint8_t *image) {
+    jd65FrameBegin();
+    for (int r = 0; r < JD65_H; r++) jd65WriteRow1bpp(image + (size_t)r * (JD65_W / 8));
+    jd65RefreshAndSleep();
+}
+void epdDisplayFast(const uint8_t *image) { epdDisplay(image); }
+
+void epdDisplayDeepClear(const uint8_t *image) { epdDisplay(image); }
+
+void epdDisplay2bpp(const uint8_t *image2bpp) {
+    jd65FrameBegin();
+    for (int r = 0; r < JD65_H; r++) jd65WriteRow2bpp(image2bpp + (size_t)r * (JD65_W / 4));
+    jd65RefreshAndSleep();
+}
+
+bool epdSupportsPartialRefresh() { return false; }
+
+void epdPartialDisplay(uint8_t *data, int xStart, int yStart, int xEnd, int yEnd) {
+    (void)data; (void)xStart; (void)yStart; (void)xEnd; (void)yEnd;
+}
+void epdPartialDisplayWithOld(uint8_t *data, const uint8_t *oldData,
+                              int xStart, int yStart, int xEnd, int yEnd) {
+    (void)oldData;
+    epdPartialDisplay(data, xStart, yStart, xEnd, yEnd);
+}
+
+void epdSleep() {
+    if (s_jd65Asleep) return;
+    jd65CmdData(0x02, {0x00});
+    jd65WaitBusy("POF", 5000);
+    jd65CmdData(0x07, {0xA5});
+    s_jd65Asleep = true;
+}
+
+#elif defined(EPD_PANEL_583_JD79686)
 // ═════════════════════════════════════════════════════════════
 // 5.83" 648x480 裸驱动：JD79686 三色 / JD79665 四色（硬件 SPI）
 //
