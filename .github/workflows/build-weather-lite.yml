@@ -7,6 +7,9 @@ on:
       - 'weather_lite/**'
       - '.github/workflows/build-weather-lite.yml'
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -36,6 +39,18 @@ jobs:
             [ -f "$B/$f" ] && cp "$B/$f" "out/${f}" && echo "copied $f"
           done
           ls -lh out
+
+      - name: Publish binaries to bins branch
+        if: success()
+        run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git checkout -B bins
+          mkdir -p weather_lite/bin
+          cp out/*.bin weather_lite/bin/
+          git add -f weather_lite/bin
+          git commit -m "chore: update InkWeather Lite binaries"
+          git push --force origin bins
 
       - name: Upload artifact
         if: success()
