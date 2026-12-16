@@ -1,0 +1,46 @@
+name: Build InkWeather Lite
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'weather_lite/**'
+      - '.github/workflows/build-weather-lite.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio
+
+      - name: Build
+        working-directory: weather_lite
+        run: pio run
+
+      - name: Collect binaries
+        if: success()
+        run: |
+          mkdir -p out
+          B=weather_lite/.pio/build/weather_42_ssd1683_c3
+          for f in firmware.bin firmware_merged.bin; do
+            [ -f "$B/$f" ] && cp "$B/$f" "out/${f}" && echo "copied $f"
+          done
+          ls -lh out
+
+      - name: Upload artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: inkweather-lite-c3
+          path: out/
+          retention-days: 30
