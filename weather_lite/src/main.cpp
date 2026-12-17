@@ -1,5 +1,8 @@
 /*
  * InkWeather Lite —— ESP32-C3 + 4.2" SSD1683 黑白墨水屏，只看天气
+ * 显示布局参照 InkBoard 的 weather 屏（4.2" 版）：
+ *   顶栏(城市/更新时间/日期) + 当前天气(图标 + 7段大温度 + 三行详情)
+ *   + 右侧未来三天 + 底部 24 小时气温曲线 / 降水概率柱状图
  *
  * 板子：ESP32-C3 SuperMini + 速捷转接板
  * 引脚：SCK=4  MOSI=6  CS=7  DC=1  RST=2  BUSY=10（BOOT 键=GPIO9）
@@ -24,7 +27,6 @@
 #include <GxEPD2_BW.h>
 #include <gdey/GxEPD2_420_GDEY042T81.h>
 #include <U8g2_for_Adafruit_GFX.h>
-#include <Fonts/FreeSansBold24pt7b.h>
 
 // ── 引脚（ESP32-C3 SuperMini + 速捷转接板）──────────────
 #define PIN_EPD_SCK   4
@@ -42,6 +44,7 @@
 #define REFRESH_MIN   120
 #define REFRESH_SEC   (REFRESH_MIN * 60ULL)
 #define WIFI_TIMEOUT_MS 20000
+#define NHOUR 24
 
 GxEPD2_BW<GxEPD2_420_GDEY042T81, GxEPD2_420_GDEY042T81::HEIGHT> display(
     GxEPD2_420_GDEY042T81(PIN_EPD_CS, PIN_EPD_DC, PIN_EPD_RST, PIN_EPD_BUSY));
@@ -50,103 +53,204 @@ Preferences prefs;
 
 // ── 天气数据 ────────────────────────────────────────────
 struct DayInfo {
-    String date;      // "12/16"
+    String date;      // "2026-12-17"
     int    code = -1;
     float  tmax = 0;
     float  tmin = 0;
     int    pop  = 0;
 };
 
+struct HourInfo {
+    float temp = 0;
+    int   pop  = 0;
+    int   hour = 0;
+};
+
 struct WeatherData {
     bool  valid = false;
     float temp = 0, feels = 0, hum = 0, wind = 0, windDir = 0;
     int   code = -1;
-    DayInfo days[3];
+    bool  isDay = true;
+    HourInfo hours[NHOUR];
+    int      nh = 0;
+    DayInfo  days[4];
+    int      nd = 0;
 };
 WeatherData wx;
 
-// ── 天气代码 → 中文 ─────────────────────────────────────
-static const char *weatherText(int c) {
-    switch (c) {
-        case 0:  return "晴";
-        case 1:  return "少云";
-        case 2:  return "多云";
-        case 3:  return "阴";
-        case 45: case 48: return "雾";
-        case 51: case 53: case 55: return "毛毛雨";
-        case 56: case 57: return "冻雨";
-        case 61: return "小雨";
-        case 63: return "中雨";
-        case 65: return "大雨";
-        case 66: case 67: return "冻雨";
-        case 71: return "小雪";
-        case 73: return "中雪";
-        case 75: return "大雪";
-        case 77: return "雪粒";
-        case 80: case 81: return "阵雨";
-        case 82: return "强阵雨";
-        case 85: case 86: return "阵雪";
-        case 95: return "雷阵雨";
-        case 96: case 99: return "雷雨";
-    }
-    return "—";
+// ── 天气代码 → 文案 / 图标（与 InkBoard 一致）────────────
+enum IconKind { IC_CLEAR, IC_PARTLY, IC_CLOUDY, IC_FOG, IC_RAIN, IC_SNOW, IC_THUNDER };
+
+static IconKind iconForCode(int code) {
+    if (code == 0) return IC_CLEAR;
+    if (code == 1 || code == 2) return IC_PARTLY;
+    if (code == 3) return IC_CLOUDY;
+    if (code == 45 || code == 48) return IC_FOG;
+    if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) return IC_RAIN;
+    if ((code >= 71 && code <= 77) || code == 85 || code == 86) return IC_SNOW;
+    if (code >= 95) return IC_THUNDER;
+    return IC_CLOUDY;
+}
+
+static const char *textForCode(int code) {
+    if (code == 0) return "晴";
+    if (code == 1) return "晴间多云";
+    if (code == 2) return "多云";
+    if (code == 3) return "阴";
+    if (code == 45 || code == 48) return "雾";
+    if (code >= 51 && code <= 57) return "毛毛雨";
+    if (code == 61 || code == 80) return "小雨";
+    if (code == 63 || code == 81) return "中雨";
+    if (code == 65 || code == 82) return "大雨";
+    if (code == 66 || code == 67) return "冻雨";
+    if (code == 71 || code == 85) return "小雪";
+    if (code == 73) return "中雪";
+    if (code == 75 || code == 86) return "大雪";
+    if (code == 77) return "雪粒";
+    if (code >= 95) return (code == 95) ? "雷阵雨" : "雷阵雨伴冰雹";
+    return "未知";
 }
 
 static const char *windDirText(float deg) {
-    static const char *dirs[] = {"北", "东北", "东", "东南", "南", "西南", "西", "西北"};
-    int i = (int)((deg + 22.5f) / 45.0f) % 8;
+    static const char *dirs[] = {"北风", "东北风", "东风", "东南风", "南风", "西南风", "西风", "西北风"};
+    int i = (int)lroundf(((deg < 0 ? deg + 360 : deg)) / 45.0f) % 8;
     if (i < 0) i += 8;
     return dirs[i];
 }
 
+static int windLevel(float kmh) {
+    static const float lim[] = {1, 6, 12, 20, 29, 39, 50, 62, 75, 89, 103, 118};
+    for (int i = 0; i < 12; i++) if (kmh < lim[i]) return i;
+    return 12;
+}
+
 // ── 绘制工具 ────────────────────────────────────────────
-static void txt(int x, int y, const uint8_t *font, const String &s) {
-    u8g2Fonts.setFont(font);
-    u8g2Fonts.drawUTF8(x, y, s.c_str());
+static void dottedH(int x0, int x1, int y) {
+    for (int x = x0; x <= x1; x += 4) display.fillRect(x, y, 2, 1, GxEPD_BLACK);
 }
 
-static void drawCloud(int cx, int cy, int s) {
-    display.fillCircle(cx - s * 45 / 100, cy + s * 10 / 100, s * 35 / 100, GxEPD_BLACK);
-    display.fillCircle(cx,                cy - s * 5 / 100,  s * 48 / 100, GxEPD_BLACK);
-    display.fillCircle(cx + s * 48 / 100, cy + s * 12 / 100, s * 33 / 100, GxEPD_BLACK);
-    display.fillRect(cx - s * 75 / 100, cy + s * 12 / 100, s * 150 / 100, s * 33 / 100, GxEPD_BLACK);
-}
+// 7 段数码管大数字（移植自 InkBoard sevenseg.ts）
+static const uint8_t SEG7[12] = {0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f, 0x00, 0x40};
+static void hline7(int x, int y, int w) { if (w > 0) display.fillRect(x, y, w, 1, GxEPD_BLACK); }
+static void vline7(int x, int y, int h) { if (h > 0) display.fillRect(x, y, 1, h, GxEPD_BLACK); }
 
-static void drawIcon(int code, int cx, int cy) {
-    // 晴 / 少云
-    if (code == 0 || code == 1) {
-        display.drawCircle(cx, cy, 16, GxEPD_BLACK);
-        display.drawCircle(cx, cy, 15, GxEPD_BLACK);
-        for (int i = 0; i < 8; i++) {
-            float a = i * PI / 4.0f;
-            int x1 = cx + (int)lroundf(cosf(a) * 22), y1 = cy + (int)lroundf(sinf(a) * 22);
-            int x2 = cx + (int)lroundf(cosf(a) * 32), y2 = cy + (int)lroundf(sinf(a) * 32);
-            display.drawLine(x1, y1, x2, y2, GxEPD_BLACK);
-            display.drawLine(x1 + 1, y1, x2 + 1, y2, GxEPD_BLACK);
+static void draw7Number(int n, int x, int y, int cS, int nD) {
+    int num = n < 0 ? -n : n;
+    int S2 = 5 * cS, S3 = 2 * cS, S4 = 7 * cS;
+    int x1 = cS + 1, x2 = S3 + S2 + 1, y1 = y + x1, y3 = y + S3 + S4 + 1;
+    struct Seg { int ox, oy; bool horiz; };
+    const Seg seg[7] = {
+        {x1, y,       true},
+        {x2, y1,      false},
+        {x2, y3 + x1, false},
+        {x1, 2 * y3 - y, true},
+        {0,  y3 + x1, false},
+        {0,  y1,      false},
+        {x1, y3,      true},
+    };
+    int cnt = nD < 1 ? 1 : nD;
+    int d = S2 + 3 * S3 + 2;
+    int xLoc = x + cnt * d;
+    for (; cnt > 0; cnt--) {
+        int dig = (num > 9) ? num % 10 : ((nD < 0 && num == 0) ? 10 : num);
+        xLoc -= d;
+        num /= 10;
+        for (int j = 0; j < 7; j++) {
+            if (!(SEG7[dig] & (1 << j))) continue;
+            int ox = seg[j].ox, oy = seg[j].oy;
+            if (seg[j].horiz) {
+                int w = S2, t = oy + S3, h = oy + cS, a = xLoc + ox + cS, b = oy;
+                for (; b < h; b++, a--, w += 2) hline7(a, b, w);
+                for (; b < t; b++, a++, w -= 2) hline7(a, b, w);
+            } else {
+                int w = S4, t = xLoc + ox + S3, h = xLoc + ox + cS, b = xLoc + ox, a = oy + cS;
+                for (; b < h; b++, a--, w += 2) vline7(b, a, w);
+                for (; b < t; b++, a++, w -= 2) vline7(b, a, w);
+            }
         }
+    }
+}
+
+static int size7w(int cS, int nD) { return nD * (11 * cS + 2) - 2 * cS; }
+static int size7h(int cS) { return 20 * cS + 4; }
+
+/** 大温度：返回右边缘 x */
+static int drawBigTemperature(float t, int x, int y, int cS) {
+    int v = (int)lroundf(t);
+    int nD = (abs(v) > 9) ? 2 : 1;
+    int szw = size7w(cS, nD);
+    if (v < 0) {
+        display.fillRect(x, y + size7h(cS) / 2 - cS, 4 * cS, 2 * cS, GxEPD_BLACK);
+        x += 6 * cS;
+    }
+    draw7Number(abs(v), x, y, cS, nD);
+    return x + szw;
+}
+
+// ── 天气图标（简化几何，黑白）───────────────────────────
+static void drawSun(int cx, int cy, int r, bool rays) {
+    display.fillCircle(cx, cy, r, GxEPD_BLACK);
+    if (!rays) return;
+    for (int i = 0; i < 8; i++) {
+        float a = i * PI / 4.0f;
+        int x1 = cx + (int)lroundf(cosf(a) * (r + r * 0.5f));
+        int y1 = cy + (int)lroundf(sinf(a) * (r + r * 0.5f));
+        int x2 = cx + (int)lroundf(cosf(a) * (r * 2.0f));
+        int y2 = cy + (int)lroundf(sinf(a) * (r * 2.0f));
+        display.drawLine(x1, y1, x2, y2, GxEPD_BLACK);
+        display.drawLine(x1 + 1, y1, x2 + 1, y2, GxEPD_BLACK);
+    }
+}
+
+static void drawMoon(int cx, int cy, int r) {
+    display.fillCircle(cx, cy, r, GxEPD_BLACK);
+    display.fillCircle(cx + (int)(r * 0.5f), cy - (int)(r * 0.35f), (int)(r * 0.85f), GxEPD_WHITE);
+}
+
+static void drawCloudShape(int x, int y, int s) {
+    display.fillCircle(x + s * 52 / 100, y + s * 30 / 100, s * 24 / 100, GxEPD_BLACK);
+    display.fillCircle(x + s * 27 / 100, y + s * 42 / 100, s * 17 / 100, GxEPD_BLACK);
+    display.fillCircle(x + s * 76 / 100, y + s * 43 / 100, s * 16 / 100, GxEPD_BLACK);
+    display.fillRect(x + s * 27 / 100, y + s * 42 / 100, s * 49 / 100, s * 17 / 100, GxEPD_BLACK);
+}
+
+static void drawWeatherIcon(IconKind k, bool isDay, int x, int y, int s) {
+    if (k == IC_CLEAR) {
+        if (isDay) drawSun(x + s / 2, y + s / 2, s / 5, true);
+        else       drawMoon(x + s / 2, y + s / 2, s / 4);
         return;
     }
-    // 雾
-    if (code == 45 || code == 48) {
-        for (int i = 0; i < 4; i++)
-            display.drawLine(cx - 32, cy - 18 + i * 12, cx + 32, cy - 18 + i * 12, GxEPD_BLACK);
+    if (k == IC_PARTLY) {
+        if (isDay) drawSun(x + s * 30 / 100, y + s * 30 / 100, s * 13 / 100, true);
+        else       drawMoon(x + s * 30 / 100, y + s * 30 / 100, s * 14 / 100);
+        drawCloudShape(x + s * 18 / 100, y + s * 22 / 100, s * 78 / 100);
         return;
     }
-    // 其他：云 + 降水
-    drawCloud(cx, cy - 6, 42);
-    if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) {
+    if (k == IC_FOG) {
+        drawCloudShape(x, y - s * 12 / 100, s);
+        for (int i = 0; i < 3; i++)
+            display.fillRect(x + s * 10 / 100, y + s * (56 + i * 14) / 100, s * (80 - i * 14) / 100, s / 16, GxEPD_BLACK);
+        return;
+    }
+    drawCloudShape(x, y - s * 4 / 100, s);
+    if (k == IC_RAIN) {
         for (int i = -1; i <= 1; i++) {
-            display.drawLine(cx + i * 16, cy + 22, cx + i * 16 - 8, cy + 40, GxEPD_BLACK);
-            display.drawLine(cx + i * 16 + 1, cy + 22, cx + i * 16 - 7, cy + 40, GxEPD_BLACK);
+            int bx = x + s / 2 + i * s / 5;
+            int t = y + s * 68 / 100, b = y + s * 92 / 100;
+            display.drawLine(bx, t, bx - s / 10, b, GxEPD_BLACK);
+            display.drawLine(bx + 1, t, bx + 1 - s / 10, b, GxEPD_BLACK);
         }
-    } else if ((code >= 71 && code <= 77) || code == 85 || code == 86) {
+    } else if (k == IC_SNOW) {
         for (int i = -1; i <= 1; i++)
-            display.drawCircle(cx + i * 16, cy + 30, 4, GxEPD_BLACK);
-    } else if (code >= 95) {
-        display.drawLine(cx + 2, cy + 18, cx - 8, cy + 36, GxEPD_BLACK);
-        display.drawLine(cx - 8, cy + 36, cx + 4, cy + 36, GxEPD_BLACK);
-        display.drawLine(cx + 4, cy + 36, cx - 6, cy + 54, GxEPD_BLACK);
-        display.drawLine(cx + 3, cy + 18, cx - 7, cy + 36, GxEPD_BLACK);
+            display.drawCircle(x + s / 2 + i * s / 5, y + s * 80 / 100, s / 16, GxEPD_BLACK);
+    } else if (k == IC_THUNDER) {
+        int cx = x + s / 2;
+        int y0 = y + s * 66 / 100, y1 = y + s * 92 / 100;
+        display.drawLine(cx + s / 12, y0, cx - s / 12, (y0 + y1) / 2, GxEPD_BLACK);
+        display.drawLine(cx - s / 12, (y0 + y1) / 2, cx + s / 14, (y0 + y1) / 2, GxEPD_BLACK);
+        display.drawLine(cx + s / 14, (y0 + y1) / 2, cx - s / 16, y1, GxEPD_BLACK);
+        display.drawLine(cx + s / 12 + 1, y0, cx - s / 12 + 1, (y0 + y1) / 2, GxEPD_BLACK);
+        display.drawLine(cx + s / 14 + 1, (y0 + y1) / 2, cx - s / 16 + 1, y1, GxEPD_BLACK);
     }
 }
 
@@ -159,12 +263,121 @@ static void showMessage(const char *line1, const char *line2) {
         u8g2Fonts.setFontMode(1);
         u8g2Fonts.setForegroundColor(GxEPD_BLACK);
         u8g2Fonts.setBackgroundColor(GxEPD_WHITE);
-        txt(16, 130, u8g2_font_wqy16_t_gb2312, String(line1));
-        txt(16, 162, u8g2_font_wqy12_t_gb2312, String(line2));
+        u8g2Fonts.setFont(u8g2_font_wqy16_t_gb2312);
+        u8g2Fonts.drawUTF8(16, 130, line1);
+        u8g2Fonts.setFont(u8g2_font_wqy12_t_gb2312);
+        u8g2Fonts.drawUTF8(16, 162, line2);
     } while (display.nextPage());
 }
 
+// 24 小时气温曲线 + 降水概率柱状图（对齐 InkBoard drawHourlyChart 4.2" 版）
+static void drawHourlyChart(int x0, int y0, int x1, int y1) {
+    if (wx.nh < 2) return;
+
+    const int labelH = 14, valueH = 16, barsH = 22;
+    const int smAsc = 12;
+    const int thick = 1, gap = 4;
+    const int barsBottom = y1 - labelH - 2;
+    const int popTop = barsBottom - barsH - 3 - 7;         // 7 = 5x7 字体 ascent
+    const int lineBottom = popTop - 3 - (gap + smAsc + thick);
+    const int legendH = 14;
+    const int lineTop = y0 + legendH + valueH;
+
+    // ── 图例（右上角）：── 气温(℃)   ▮降水概率(%) ──
+    u8g2Fonts.setFont(u8g2_font_wqy12_t_gb2312);
+    int lbas = y0 + smAsc + 2;
+    const char *lgPop = "降水概率(%)";
+    int lx = x1 - u8g2Fonts.getUTF8Width(lgPop);
+    u8g2Fonts.drawUTF8(lx, lbas, lgPop);
+    for (int k = 3; k >= 1; k--) {
+        int sw = 6, sh = 10;
+        lx -= sw + (k == 3 ? 4 : 0);
+        display.drawRect(lx, lbas - sh + 1, sw, sh, GxEPD_BLACK);
+        if (k == 3) display.fillRect(lx + 1, lbas - sh + 2, sw - 2, sh - 2, GxEPD_BLACK);
+        else if (k == 2) {
+            for (int yy = lbas - sh + 2; yy <= lbas - 1; yy++)
+                for (int xx = lx + 1; xx < lx + sw - 1; xx++)
+                    if ((xx + yy) & 1) display.drawPixel(xx, yy, GxEPD_BLACK);
+        }
+    }
+    const char *tl = "气温(℃)";
+    lx -= 10 + u8g2Fonts.getUTF8Width(tl);
+    u8g2Fonts.drawUTF8(lx, lbas, tl);
+    int ly = lbas - 4;
+    display.fillRect(lx - 16, ly, 12, 2, GxEPD_BLACK);
+    display.fillCircle(lx - 8, ly + 1, 2, GxEPD_BLACK);
+
+    // ── 坐标换算 ──
+    float tmin = 1e9f, tmax = -1e9f;
+    for (int i = 0; i < wx.nh; i++) {
+        if (wx.hours[i].temp < tmin) tmin = wx.hours[i].temp;
+        if (wx.hours[i].temp > tmax) tmax = wx.hours[i].temp;
+    }
+    float span = tmax - tmin;
+    if (span < 4) span = 4;
+    float mid = (tmin + tmax) / 2.0f;
+    int padX = 12;
+    float stepF = (float)(x1 - x0 - 2 * padX) / (wx.nh - 1);
+
+    auto PX = [&](int i) { return (int)lroundf(x0 + padX + i * stepF); };
+    auto PY = [&](float t) { return (int)lroundf(lineBottom - (t - mid + span / 2.0f) / span * (lineBottom - lineTop)); };
+
+    // ── 降水概率柱 ──
+    int barW = (int)stepF - 2;
+    if (barW < 2) barW = 2;
+    int lastRight = -10000;
+    u8g2Fonts.setFont(u8g2_font_5x7_tf);
+    for (int i = 0; i < wx.nh; i++) {
+        int p = wx.hours[i].pop;
+        int h = p > 0 ? (int)lroundf(p / 100.0f * barsH) : 0;
+        if (h < 1 && p > 0) h = 1;
+        int bx = PX(i) - barW / 2;
+        if (h > 0) {
+            display.drawRect(bx, barsBottom - h, barW, h, GxEPD_BLACK);
+            for (int yy = barsBottom - h + 1; yy < barsBottom - 1; yy++)
+                for (int xx = bx + 1; xx < bx + barW - 1; xx++)
+                    if (((xx + yy) & 1) == 0) display.drawPixel(xx, yy, GxEPD_BLACK);
+        }
+        char nb[8];
+        snprintf(nb, sizeof(nb), "%d", p);
+        int nw = u8g2Fonts.getUTF8Width(nb);
+        int nx = PX(i) - nw / 2;
+        if (nx > lastRight + 1) {
+            u8g2Fonts.drawUTF8(nx, barsBottom - h - 3, nb);
+            lastRight = nx + nw;
+        }
+    }
+    display.fillRect(x0, barsBottom, x1 - x0, 2, GxEPD_BLACK);
+
+    // ── 气温折线 ──
+    for (int i = 0; i + 1 < wx.nh; i++) {
+        display.drawLine(PX(i), PY(wx.hours[i].temp), PX(i + 1), PY(wx.hours[i + 1].temp), GxEPD_BLACK);
+    }
+
+    // ── 每 4 小时：圆点 + 温度值 + 时刻 ──
+    u8g2Fonts.setFont(u8g2_font_wqy12_t_gb2312);
+    for (int i = 0; i < wx.nh; i += 4) {
+        int px = PX(i), py = PY(wx.hours[i].temp);
+        display.fillCircle(px, py, 2, GxEPD_BLACK);
+
+        char tb[12];
+        snprintf(tb, sizeof(tb), "%d°", (int)lroundf(wx.hours[i].temp));
+        int tw = u8g2Fonts.getUTF8Width(tb);
+        int vy = (py - gap - smAsc < lineTop) ? (py + gap + smAsc) : (py - gap);
+        u8g2Fonts.drawUTF8(px - tw / 2, vy, tb);
+
+        char hb[16];
+        if (i == 0) strcpy(hb, "现在");
+        else snprintf(hb, sizeof(hb), "%d时", wx.hours[i].hour);
+        int hw = u8g2Fonts.getUTF8Width(hb);
+        u8g2Fonts.drawUTF8(px - hw / 2, y1 - 2, hb);
+    }
+}
+
 static void drawWeather(const struct tm *t) {
+    static const char *wd[] = {"日", "一", "二", "三", "四", "五", "六"};
+    const int W = 400, M = 10;
+
     display.setFullWindow();
     display.firstPage();
     do {
@@ -172,63 +385,94 @@ static void drawWeather(const struct tm *t) {
         u8g2Fonts.setFontMode(1);
         u8g2Fonts.setForegroundColor(GxEPD_BLACK);
         u8g2Fonts.setBackgroundColor(GxEPD_WHITE);
+        u8g2Fonts.setFont(u8g2_font_wqy12_t_gb2312);
 
         // ── 顶栏 ──
-        txt(10, 21, u8g2_font_wqy16_t_gb2312, String(CITY_NAME));
-        String ts = "";
-        if (t && t->tm_year > 100) {
-            static const char *wd[] = {"日", "一", "二", "三", "四", "五", "六"};
-            char b[48];
-            snprintf(b, sizeof(b), "%02d/%02d 周%s %02d:%02d",
-                     t->tm_mon + 1, t->tm_mday, wd[t->tm_wday % 7], t->tm_hour, t->tm_min);
-            ts = b;
+        int titleBase = 22;
+        int x = M;
+        u8g2Fonts.drawUTF8(x, titleBase, CITY_NAME);
+        x += u8g2Fonts.getUTF8Width(CITY_NAME);
+        bool hasTime = (t && t->tm_year > 100);
+        if (hasTime) {
+            char up[40];
+            snprintf(up, sizeof(up), "  更新于 %02d:%02d", t->tm_hour, t->tm_min);
+            u8g2Fonts.drawUTF8(x, titleBase, up);
+            char ds[40];
+            snprintf(ds, sizeof(ds), "%d月%d日 星期%s", t->tm_mon + 1, t->tm_mday, wd[t->tm_wday % 7]);
+            int dw = u8g2Fonts.getUTF8Width(ds);
+            u8g2Fonts.drawUTF8(W - M - dw, titleBase, ds);
         }
-        u8g2Fonts.setFont(u8g2_font_wqy12_t_gb2312);
-        int tw = u8g2Fonts.getUTF8Width(ts.c_str());
-        u8g2Fonts.drawUTF8(398 - tw, 21, ts.c_str());
-        display.drawLine(10, 31, 390, 31, GxEPD_BLACK);
+        display.fillRect(M, 30, W - 2 * M, 2, GxEPD_BLACK);
 
-        // ── 当前温度（大字）──
-        char buf[16];
-        snprintf(buf, sizeof(buf), "%.1f", wx.temp);
-        display.setFont(&FreeSansBold24pt7b);
-        display.setTextColor(GxEPD_BLACK);
-        display.setCursor(14, 108);
-        display.print(buf);
-        int16_t bx, by;
-        uint16_t bw, bh;
-        display.getTextBounds(buf, 14, 108, &bx, &by, &bw, &bh);
-        txt(bx + bw + 6, 100, u8g2_font_wqy16_t_gb2312, String("°C"));
+        // ── 当前天气（左）──
+        int iconSize = 64, curTop = 38;
+        drawWeatherIcon(iconForCode(wx.code), wx.isDay, M, curTop, iconSize);
+        int cS = 3;
+        int tempX = M + iconSize + 8;
+        int tEnd = drawBigTemperature(wx.temp, tempX, curTop + 2, cS);
+        u8g2Fonts.drawUTF8(tEnd + 4, curTop + 2 + 12 + 2, "℃");
 
-        // ── 天气 / 体感 / 湿度 / 风 ──
-        txt(14, 152, u8g2_font_wqy16_t_gb2312, String(weatherText(wx.code)));
+        int textTop = curTop + size7h(cS) + 14;
+        int popNext = 0;
+        for (int i = 0; i < 12 && i < wx.nh; i++)
+            if (wx.hours[i].pop > popNext) popNext = wx.hours[i].pop;
 
-        char b2[64];
-        snprintf(b2, sizeof(b2), "体感 %.1f°C   湿度 %d%%", wx.feels, (int)lroundf(wx.hum));
-        txt(14, 178, u8g2_font_wqy16_t_gb2312, String(b2));
+        String la[3], lb[3];
+        la[0] = String(textForCode(wx.code));
+        lb[0] = String((int)lroundf(wx.days[0].tmin)) + "～" + String((int)lroundf(wx.days[0].tmax)) + "℃";
+        la[1] = String("体感 ") + String((int)lroundf(wx.feels)) + "℃";
+        lb[1] = String("湿度 ") + String((int)lroundf(wx.hum)) + "%";
+        la[2] = String(windDirText(wx.windDir)) + " " + String(windLevel(wx.wind)) + "级";
+        lb[2] = String("降水 ") + String(popNext) + "%";
 
-        char b3[64];
-        snprintf(b3, sizeof(b3), "%s风 %.1f km/h", windDirText(wx.windDir), wx.wind);
-        txt(14, 202, u8g2_font_wqy16_t_gb2312, String(b3));
-
-        drawIcon(wx.code, 322, 108);
-
-        // ── 分隔线 ──
-        display.drawLine(10, 214, 390, 214, GxEPD_BLACK);
-
-        // ── 三天预报 ──
+        int maxW = 0;
         for (int i = 0; i < 3; i++) {
-            int x = 12 + i * 130;
-            String head = (i == 0 ? "今天 " : (i == 1 ? "明天 " : "后天 ")) + wx.days[i].date;
-            txt(x, 234, u8g2_font_wqy12_t_gb2312, head);
-            txt(x, 254, u8g2_font_wqy12_t_gb2312, String(weatherText(wx.days[i].code)));
-            char t2[40];
-            snprintf(t2, sizeof(t2), "%.0f°/%.0f°", wx.days[i].tmax, wx.days[i].tmin);
-            txt(x, 274, u8g2_font_wqy12_t_gb2312, String(t2));
-            char p2[32];
-            snprintf(p2, sizeof(p2), "降水 %d%%", wx.days[i].pop);
-            txt(x, 293, u8g2_font_wqy12_t_gb2312, String(p2));
+            int w2 = u8g2Fonts.getUTF8Width(la[i].c_str());
+            if (w2 > maxW) maxW = w2;
         }
+        int col2 = tempX + maxW + 10;
+        for (int i = 0; i < 3; i++) {
+            int y = textTop + i * 15;
+            u8g2Fonts.drawUTF8(tempX, y, la[i].c_str());
+            u8g2Fonts.drawUTF8(col2, y, lb[i].c_str());
+        }
+
+        // ── 未来三天（右侧行）──
+        int fx0 = 236, rowH = 32, dIcon = 24;
+        for (int i = 1; i <= 3 && i < wx.nd; i++) {
+            int top = curTop + (i - 1) * rowH;
+            int mid = top + rowH / 2;
+            int lbas = mid + 4;
+
+            String label;
+            if (i == 1) label = "明天";
+            else if (i == 2) label = "后天";
+            else {
+                if (hasTime) label = String("周") + wd[(t->tm_wday + i) % 7];
+                else label = String("第3天");
+            }
+            u8g2Fonts.drawUTF8(fx0, lbas, label.c_str());
+            drawWeatherIcon(iconForCode(wx.days[i].code), true, fx0 + 30, mid - dIcon / 2, dIcon);
+
+            String range = String((int)lroundf(wx.days[i].tmin)) + "～" + String((int)lroundf(wx.days[i].tmax)) + "℃";
+            int rx = fx0 + 30 + dIcon + 6;
+            u8g2Fonts.drawUTF8(rx, lbas, range.c_str());
+
+            if (wx.days[i].pop >= 30) {
+                String ps = String(wx.days[i].pop) + "%";
+                int pw = u8g2Fonts.getUTF8Width(ps.c_str());
+                int rangeEnd = rx + u8g2Fonts.getUTF8Width(range.c_str());
+                if (W - M - pw > rangeEnd + 2)
+                    u8g2Fonts.drawUTF8(W - M - pw, lbas, ps.c_str());
+            }
+            if (i > 1) dottedH(fx0, W - M, top);
+        }
+
+        // ── 底部 24h 图表 ──
+        int currentBottom = max(curTop + iconSize, textTop + 2 * 15 + 4);
+        int chartTop = max(currentBottom, curTop + 100) + 6;
+        display.fillRect(M, chartTop - 4, W - 2 * M, 1, GxEPD_BLACK);
+        drawHourlyChart(M, chartTop, W - M, 296);
     } while (display.nextPage());
 }
 
@@ -242,9 +486,10 @@ static bool fetchWeather() {
     http.setTimeout(20000);
     String url = String("https://api.open-meteo.com/v1/forecast?latitude=") + String(LAT, 4)
                + "&longitude=" + String(LON, 4)
-               + "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m"
+               + "&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_direction_10m"
+               + "&hourly=temperature_2m,precipitation_probability,weather_code"
                + "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
-               + "&timezone=Asia%2FShanghai&forecast_days=3";
+               + "&timezone=Asia%2FShanghai&forecast_days=5";
     if (!http.begin(client, url)) {
         Serial.println("[WX] http.begin failed");
         return false;
@@ -269,27 +514,61 @@ static bool fetchWeather() {
 
     JsonObject cur = doc["current"];
     if (cur.isNull()) return false;
+
     wx.temp    = cur["temperature_2m"]        | 0.0f;
     wx.feels   = cur["apparent_temperature"]   | 0.0f;
     wx.hum     = cur["relative_humidity_2m"]   | 0.0f;
     wx.wind    = cur["wind_speed_10m"]         | 0.0f;
     wx.windDir = cur["wind_direction_10m"]     | 0.0f;
     wx.code    = cur["weather_code"]           | -1;
+    wx.isDay   = (cur["is_day"] | 1) != 0;
 
-    JsonArray days = doc["daily"]["time"];
-    for (int i = 0; i < 3; i++) {
-        const char *ds = (i < (int)days.size()) ? (const char *)(days[i] | "") : "";
-        String s(ds);
-        wx.days[i].date = (s.length() >= 10) ? (s.substring(5, 7) + "/" + s.substring(8, 10)) : String("—");
-        wx.days[i].code = doc["daily"]["weather_code"][i] | -1;
-        wx.days[i].tmax = doc["daily"]["temperature_2m_max"][i] | 0.0f;
-        wx.days[i].tmin = doc["daily"]["temperature_2m_min"][i] | 0.0f;
-        wx.days[i].pop  = doc["daily"]["precipitation_probability_max"][i] | 0;
+    String curTime = cur["time"] | "";
+    String hourStart = curTime.substring(0, 13) + ":00";   // "YYYY-MM-DDTHH:00"
+    String today = curTime.substring(0, 10);
+
+    // 24 小时（从当前小时开始）
+    JsonArray ht = doc["hourly"]["time"];
+    int i0 = 0;
+    for (int i = 0; i < (int)ht.size(); i++) {
+        const char *s = ht[i] | "";
+        if (String(s) == hourStart) { i0 = i; break; }
+    }
+    wx.nh = 0;
+    for (int k = 0; k < NHOUR; k++) {
+        int i = i0 + k;
+        if (i >= (int)ht.size()) break;
+        wx.hours[k].temp = doc["hourly"]["temperature_2m"][i] | 0.0f;
+        wx.hours[k].pop  = doc["hourly"]["precipitation_probability"][i] | 0;
+        String ts = ht[i] | "";
+        wx.hours[k].hour = ts.substring(11, 13).toInt();
+        wx.nh = k + 1;
+    }
+
+    // 今天 + 未来 3 天
+    JsonArray dt = doc["daily"]["time"];
+    int j0 = 0;
+    for (int i = 0; i < (int)dt.size(); i++) {
+        const char *s = dt[i] | "";
+        if (String(s) == today) { j0 = i; break; }
+    }
+    wx.nd = 0;
+    for (int k = 0; k < 4; k++) {
+        int j = j0 + k;
+        if (j >= (int)dt.size()) break;
+        const char *ds = dt[j] | "";
+        wx.days[k].date = String(ds);
+        wx.days[k].code = doc["daily"]["weather_code"][j] | -1;
+        wx.days[k].tmax = doc["daily"]["temperature_2m_max"][j] | 0.0f;
+        wx.days[k].tmin = doc["daily"]["temperature_2m_min"][j] | 0.0f;
+        wx.days[k].pop  = doc["daily"]["precipitation_probability_max"][j] | 0;
+        wx.nd = k + 1;
     }
     wx.valid = true;
-    Serial.printf("[WX] %.1fC code=%d  today %.0f/%.0f\n", wx.temp, wx.code,
-                  wx.days[0].tmax, wx.days[0].tmin);
-    return true;
+    Serial.printf("[WX] %.1fC code=%d isDay=%d nh=%d nd=%d today %.0f~%.0f\n",
+                  wx.temp, wx.code, (int)wx.isDay, wx.nh, wx.nd,
+                  wx.days[0].tmin, wx.days[0].tmax);
+    return wx.nh > 1 && wx.nd >= 3;
 }
 
 // ── 配网 Portal ─────────────────────────────────────────
@@ -335,7 +614,7 @@ static void runPortal() {
         dns.processNextRequest();
         web.handleClient();
         delay(2);
-        if (millis() - t0 > 10UL * 60UL * 1000UL) ESP.restart();   // 10 分钟无操作重启
+        if (millis() - t0 > 10UL * 60UL * 1000UL) ESP.restart();
     }
 }
 
