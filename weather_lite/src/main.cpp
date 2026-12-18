@@ -1,14 +1,15 @@
 /*
- * InkWeather Lite —— ESP32-C3 + 4.2" SSD1683 黑白墨水屏，只看天气
+ * InkWeather Lite —— ESP32-C3 + 4.2" 墨水屏（HINK-E042A13-A0 / SSD1619 主控）
  * 显示布局参照 InkBoard 的 weather 屏（4.2" 版）：
  *   顶栏(城市/更新时间/日期) + 当前天气(图标 + 7段大温度 + 三行详情)
  *   + 右侧未来三天 + 底部 24 小时气温曲线 / 降水概率柱状图
  *
+ * 屏幕：HINK-E042A13-A0（4.2" 400x300，主控 SSD1619，与 GoodDisplay GDEH042Z96 同款）
+ *       初始化序列参考 micropython-GDEH042Z96（SSD1619）
  * 板子：ESP32-C3 SuperMini + 速捷转接板
  * 引脚：SCK=4  MOSI=6  CS=7  DC=1  RST=2  BUSY=10（BOOT 键=GPIO9）
- * 屏幕：GDEY042T81 / SSD1683 400x300
  * 数据：Open-Meteo（免费、免 key）厦门市同安区
- * 刷新：每 2 小时唤醒一次，全刷后深度睡眠
+ * 刷新：每 4 小时整点（0/4/8/12/16/20 点）唤醒一次，全刷后深度睡眠
  * 配网：首次上电或长按 BOOT 2 秒 → AP "InkWeather"（密码 12345678）→ 打开 192.168.4.1
  */
 
@@ -24,8 +25,7 @@
 #include <time.h>
 #include <esp_sleep.h>
 
-#include <GxEPD2_BW.h>
-#include <gdey/GxEPD2_420_GDEY042T81.h>
+#include <Adafruit_GFX.h>
 #include <U8g2_for_Adafruit_GFX.h>
 
 // ── 引脚（ESP32-C3 SuperMini + 速捷转接板）──────────────
@@ -41,15 +41,145 @@
 #define CITY_NAME     "厦门 · 同安"
 #define LAT           24.7230f
 #define LON           118.1520f
-#define REFRESH_MIN   120
-#define REFRESH_SEC   (REFRESH_MIN * 60ULL)
+#define REFRESH_HOURS 4
+#define REFRESH_SEC   ((uint64_t)REFRESH_HOURS * 3600ULL)
 #define WIFI_TIMEOUT_MS 20000
 #define NHOUR 24
 
-GxEPD2_BW<GxEPD2_420_GDEY042T81, GxEPD2_420_GDEY042T81::HEIGHT> display(
-    GxEPD2_420_GDEY042T81(PIN_EPD_CS, PIN_EPD_DC, PIN_EPD_RST, PIN_EPD_BUSY));
+// 画布尺寸（横屏 400x300）
+#define EPD_W 400
+#define EPD_H 300
+#define EPD_ROW_BYTES (EPD_W / 8)
+
+#define GxEPD_WHITE 0xFFFF
+#define GxEPD_BLACK 0x0000
+
+// ── 1bit 画布（Adafruit_GFX 后端）───────────────────────
+// 位=1 白、位=0 黑（与 SSD1619 的 RAM 约定一致）
+class EpdCanvas : public Adafruit_GFX {
+public:
+    uint8_t fb[EPD_ROW_BYTES * EPD_H];
+
+    EpdCanvas() : Adafruit_GFX(EPD_W, EPD_H) { clear(); }
+
+    void clear() { memset(fb, 0xFF, sizeof(fb)); }
+
+    void drawPixel(int16_t x, int16_t y, uint16_t color) override {
+        if (x < 0 || y < 0 || x >= EPD_W || y >= EPD_H) return;
+        uint16_t idx = (uint16_t)y * EPD_ROW_BYTES + (x >> 3);
+        uint8_t bit = 0x80 >> (x & 7);
+        if (color) fb[idx] |= bit;
+        else       fb[idx] &= ~bit;
+    }
+};
+
+EpdCanvas display;
 U8G2_FOR_ADAFRUIT_GFX u8g2Fonts;
 Preferences prefs;
+
+// ── SSD1619 驱动（GDEH042Z96 初始化序列）────────────────
+static void epdCmd(uint8_t c) {
+    digitalWrite(PIN_EPD_DC, LOW);
+    digitalWrite(PIN_EPD_CS, LOW);
+    SPI.transfer(c);
+    digitalWrite(PIN_EPD_CS, HIGH);
+}
+
+static void epdData(uint8_t d) {
+    digitalWrite(PIN_EPD_DC, HIGH);
+    digitalWrite(PIN_EPD_CS, LOW);
+    SPI.transfer(d);
+    digitalWrite(PIN_EPD_CS, HIGH);
+}
+
+static void epdData2(uint8_t a, uint8_t b) { epdData(a); epdData(b); }
+static void epdData3(uint8_t a, uint8_t b, uint8_t c) { epdData(a); epdData(b); epdData(c); }
+static void epdData4(uint8_t a, uint8_t b, uint8_t c, uint8_t d) { epdData(a); epdData(b); epdData(c); epdData(d); }
+
+static void epdWaitBusy(uint32_t timeoutMs = 30000) {
+    // SSD1619: BUSY=HIGH 表示忙
+    uint32_t t0 = millis();
+    while (digitalRead(PIN_EPD_BUSY) == HIGH) {
+        delay(10);
+        if (millis() - t0 > timeoutMs) {
+            Serial.println("[EPD] busy timeout");
+            return;
+        }
+    }
+}
+
+static void epdReset() {
+    digitalWrite(PIN_EPD_RST, LOW);
+    delay(10);
+    digitalWrite(PIN_EPD_RST, HIGH);
+    delay(10);
+}
+
+static void epdInit() {
+    epdReset();
+    epdWaitBusy();
+    epdCmd(0x12); epdWaitBusy();          // SWRESET
+
+    epdCmd(0x74); epdData(0x54);
+    epdCmd(0x7E); epdData(0x3B);
+    epdCmd(0x2B); epdData2(0x04, 0x63);
+    epdCmd(0x0C); epdData4(0x8B, 0x9C, 0x96, 0x0F);
+    epdCmd(0x01); epdData3(0x2B, 0x01, 0x00);   // 300 行
+    epdCmd(0x11); epdData(0x01);                // Y 递减、X 递增
+    epdCmd(0x44); epdData2(0x00, 0x31);         // X 窗口 0..49（400px / 8）
+    epdCmd(0x45); epdData4(0x2B, 0x01, 0x00, 0x00); // Y 窗口 299..0
+    epdCmd(0x3C); epdData(0x01);
+    epdCmd(0x18); epdData(0x80);                // 内部温度
+    epdCmd(0x22); epdData(0xB1);
+    epdCmd(0x20); epdWaitBusy();
+    epdCmd(0x4E); epdData(0x00);
+    epdCmd(0x4F); epdData2(0x2B, 0x01);
+    epdWaitBusy();
+}
+
+// 传一整屏数据：Y 递减模式 → 先送最底行（row 299）最后送 row 0
+static void epdWritePlane(uint8_t cmd, const uint8_t *data, bool fillZero) {
+    epdCmd(cmd);
+    digitalWrite(PIN_EPD_DC, HIGH);
+    digitalWrite(PIN_EPD_CS, LOW);
+    for (int row = EPD_H - 1; row >= 0; row--) {
+        if (fillZero) {
+            for (int i = 0; i < EPD_ROW_BYTES; i++) SPI.transfer(0x00);
+        } else {
+            const uint8_t *p = data + row * EPD_ROW_BYTES;
+            for (int i = 0; i < EPD_ROW_BYTES; i++) SPI.transfer(p[i]);
+        }
+    }
+    digitalWrite(PIN_EPD_CS, HIGH);
+}
+
+static void epdRefresh() {
+    epdCmd(0x22); epdData(0xC7);
+    epdCmd(0x20);
+    epdWaitBusy(30000);
+}
+
+// 把画布 fb 推到屏幕：0x24 黑白平面 + 0x26 红色平面（空，全 0）
+static void epdPush(const uint8_t *frame) {
+    epdWritePlane(0x24, frame, false);
+    epdWritePlane(0x26, nullptr, true);
+    epdRefresh();
+}
+
+// 用纯白刷一遍，清掉上一屏的残影
+static void epdClearWhite() {
+    static uint8_t white[EPD_ROW_BYTES * EPD_H];
+    memset(white, 0xFF, sizeof(white));
+    epdWritePlane(0x24, white, false);
+    epdWritePlane(0x26, nullptr, true);
+    epdRefresh();
+}
+
+static void epdSleep() {
+    epdCmd(0x50); epdData(0xF7);
+    epdCmd(0x02); epdWaitBusy();
+    epdCmd(0x07); epdData(0xA5);
+}
 
 // ── 天气数据 ────────────────────────────────────────────
 struct DayInfo {
@@ -256,18 +386,15 @@ static void drawWeatherIcon(IconKind k, bool isDay, int x, int y, int s) {
 
 // ── 屏幕渲染 ────────────────────────────────────────────
 static void showMessage(const char *line1, const char *line2) {
-    display.setFullWindow();
-    display.firstPage();
-    do {
-        display.fillScreen(GxEPD_WHITE);
-        u8g2Fonts.setFontMode(1);
-        u8g2Fonts.setForegroundColor(GxEPD_BLACK);
-        u8g2Fonts.setBackgroundColor(GxEPD_WHITE);
-        u8g2Fonts.setFont(u8g2_font_wqy16_t_gb2312);
-        u8g2Fonts.drawUTF8(16, 130, line1);
-        u8g2Fonts.setFont(u8g2_font_wqy12_t_gb2312);
-        u8g2Fonts.drawUTF8(16, 162, line2);
-    } while (display.nextPage());
+    display.clear();
+    u8g2Fonts.setFontMode(1);
+    u8g2Fonts.setForegroundColor(GxEPD_BLACK);
+    u8g2Fonts.setBackgroundColor(GxEPD_WHITE);
+    u8g2Fonts.setFont(u8g2_font_wqy16_t_gb2312);
+    u8g2Fonts.drawUTF8(16, 130, line1);
+    u8g2Fonts.setFont(u8g2_font_wqy12_t_gb2312);
+    u8g2Fonts.drawUTF8(16, 162, line2);
+    epdPush(display.fb);
 }
 
 // 24 小时气温曲线 + 降水概率柱状图（对齐 InkBoard drawHourlyChart 4.2" 版）
@@ -378,102 +505,100 @@ static void drawWeather(const struct tm *t) {
     static const char *wd[] = {"日", "一", "二", "三", "四", "五", "六"};
     const int W = 400, M = 10;
 
-    display.setFullWindow();
-    display.firstPage();
-    do {
-        display.fillScreen(GxEPD_WHITE);
-        u8g2Fonts.setFontMode(1);
-        u8g2Fonts.setForegroundColor(GxEPD_BLACK);
-        u8g2Fonts.setBackgroundColor(GxEPD_WHITE);
-        u8g2Fonts.setFont(u8g2_font_wqy12_t_gb2312);
+    display.clear();
+    u8g2Fonts.setFontMode(1);
+    u8g2Fonts.setForegroundColor(GxEPD_BLACK);
+    u8g2Fonts.setBackgroundColor(GxEPD_WHITE);
+    u8g2Fonts.setFont(u8g2_font_wqy12_t_gb2312);
 
-        // ── 顶栏 ──
-        int titleBase = 22;
-        int x = M;
-        u8g2Fonts.drawUTF8(x, titleBase, CITY_NAME);
-        x += u8g2Fonts.getUTF8Width(CITY_NAME);
-        bool hasTime = (t && t->tm_year > 100);
-        if (hasTime) {
-            char up[40];
-            snprintf(up, sizeof(up), "  更新于 %02d:%02d", t->tm_hour, t->tm_min);
-            u8g2Fonts.drawUTF8(x, titleBase, up);
-            char ds[40];
-            snprintf(ds, sizeof(ds), "%d月%d日 星期%s", t->tm_mon + 1, t->tm_mday, wd[t->tm_wday % 7]);
-            int dw = u8g2Fonts.getUTF8Width(ds);
-            u8g2Fonts.drawUTF8(W - M - dw, titleBase, ds);
+    // ── 顶栏 ──
+    int titleBase = 22;
+    int x = M;
+    u8g2Fonts.drawUTF8(x, titleBase, CITY_NAME);
+    x += u8g2Fonts.getUTF8Width(CITY_NAME);
+    bool hasTime = (t && t->tm_year > 100);
+    if (hasTime) {
+        char up[40];
+        snprintf(up, sizeof(up), "  更新于 %02d:%02d", t->tm_hour, t->tm_min);
+        u8g2Fonts.drawUTF8(x, titleBase, up);
+        char ds[40];
+        snprintf(ds, sizeof(ds), "%d月%d日 星期%s", t->tm_mon + 1, t->tm_mday, wd[t->tm_wday % 7]);
+        int dw = u8g2Fonts.getUTF8Width(ds);
+        u8g2Fonts.drawUTF8(W - M - dw, titleBase, ds);
+    }
+    display.fillRect(M, 30, W - 2 * M, 2, GxEPD_BLACK);
+
+    // ── 当前天气（左）──
+    int iconSize = 64, curTop = 38;
+    drawWeatherIcon(iconForCode(wx.code), wx.isDay, M, curTop, iconSize);
+    int cS = 3;
+    int tempX = M + iconSize + 8;
+    int tEnd = drawBigTemperature(wx.temp, tempX, curTop + 2, cS);
+    u8g2Fonts.drawUTF8(tEnd + 4, curTop + 2 + 12 + 2, "℃");
+
+    int textTop = curTop + size7h(cS) + 14;
+    int popNext = 0;
+    for (int i = 0; i < 12 && i < wx.nh; i++)
+        if (wx.hours[i].pop > popNext) popNext = wx.hours[i].pop;
+
+    String la[3], lb[3];
+    la[0] = String(textForCode(wx.code));
+    lb[0] = String((int)lroundf(wx.days[0].tmin)) + "～" + String((int)lroundf(wx.days[0].tmax)) + "℃";
+    la[1] = String("体感 ") + String((int)lroundf(wx.feels)) + "℃";
+    lb[1] = String("湿度 ") + String((int)lroundf(wx.hum)) + "%";
+    la[2] = String(windDirText(wx.windDir)) + " " + String(windLevel(wx.wind)) + "级";
+    lb[2] = String("降水 ") + String(popNext) + "%";
+
+    int maxW = 0;
+    for (int i = 0; i < 3; i++) {
+        int w2 = u8g2Fonts.getUTF8Width(la[i].c_str());
+        if (w2 > maxW) maxW = w2;
+    }
+    int col2 = tempX + maxW + 10;
+    for (int i = 0; i < 3; i++) {
+        int y = textTop + i * 15;
+        u8g2Fonts.drawUTF8(tempX, y, la[i].c_str());
+        u8g2Fonts.drawUTF8(col2, y, lb[i].c_str());
+    }
+
+    // ── 未来三天（右侧行）──
+    int fx0 = 236, rowH = 32, dIcon = 24;
+    for (int i = 1; i <= 3 && i < wx.nd; i++) {
+        int top = curTop + (i - 1) * rowH;
+        int mid = top + rowH / 2;
+        int lbas = mid + 4;
+
+        String label;
+        if (i == 1) label = "明天";
+        else if (i == 2) label = "后天";
+        else {
+            if (hasTime) label = String("周") + wd[(t->tm_wday + i) % 7];
+            else label = String("第3天");
         }
-        display.fillRect(M, 30, W - 2 * M, 2, GxEPD_BLACK);
+        u8g2Fonts.drawUTF8(fx0, lbas, label.c_str());
+        drawWeatherIcon(iconForCode(wx.days[i].code), true, fx0 + 30, mid - dIcon / 2, dIcon);
 
-        // ── 当前天气（左）──
-        int iconSize = 64, curTop = 38;
-        drawWeatherIcon(iconForCode(wx.code), wx.isDay, M, curTop, iconSize);
-        int cS = 3;
-        int tempX = M + iconSize + 8;
-        int tEnd = drawBigTemperature(wx.temp, tempX, curTop + 2, cS);
-        u8g2Fonts.drawUTF8(tEnd + 4, curTop + 2 + 12 + 2, "℃");
+        String range = String((int)lroundf(wx.days[i].tmin)) + "～" + String((int)lroundf(wx.days[i].tmax)) + "℃";
+        int rx = fx0 + 30 + dIcon + 6;
+        u8g2Fonts.drawUTF8(rx, lbas, range.c_str());
 
-        int textTop = curTop + size7h(cS) + 14;
-        int popNext = 0;
-        for (int i = 0; i < 12 && i < wx.nh; i++)
-            if (wx.hours[i].pop > popNext) popNext = wx.hours[i].pop;
-
-        String la[3], lb[3];
-        la[0] = String(textForCode(wx.code));
-        lb[0] = String((int)lroundf(wx.days[0].tmin)) + "～" + String((int)lroundf(wx.days[0].tmax)) + "℃";
-        la[1] = String("体感 ") + String((int)lroundf(wx.feels)) + "℃";
-        lb[1] = String("湿度 ") + String((int)lroundf(wx.hum)) + "%";
-        la[2] = String(windDirText(wx.windDir)) + " " + String(windLevel(wx.wind)) + "级";
-        lb[2] = String("降水 ") + String(popNext) + "%";
-
-        int maxW = 0;
-        for (int i = 0; i < 3; i++) {
-            int w2 = u8g2Fonts.getUTF8Width(la[i].c_str());
-            if (w2 > maxW) maxW = w2;
+        if (wx.days[i].pop >= 30) {
+            String ps = String(wx.days[i].pop) + "%";
+            int pw = u8g2Fonts.getUTF8Width(ps.c_str());
+            int rangeEnd = rx + u8g2Fonts.getUTF8Width(range.c_str());
+            if (W - M - pw > rangeEnd + 2)
+                u8g2Fonts.drawUTF8(W - M - pw, lbas, ps.c_str());
         }
-        int col2 = tempX + maxW + 10;
-        for (int i = 0; i < 3; i++) {
-            int y = textTop + i * 15;
-            u8g2Fonts.drawUTF8(tempX, y, la[i].c_str());
-            u8g2Fonts.drawUTF8(col2, y, lb[i].c_str());
-        }
+        if (i > 1) dottedH(fx0, W - M, top);
+    }
 
-        // ── 未来三天（右侧行）──
-        int fx0 = 236, rowH = 32, dIcon = 24;
-        for (int i = 1; i <= 3 && i < wx.nd; i++) {
-            int top = curTop + (i - 1) * rowH;
-            int mid = top + rowH / 2;
-            int lbas = mid + 4;
+    // ── 底部 24h 图表 ──
+    int currentBottom = max(curTop + iconSize, textTop + 2 * 15 + 4);
+    int chartTop = max(currentBottom, curTop + 100) + 6;
+    display.fillRect(M, chartTop - 4, W - 2 * M, 1, GxEPD_BLACK);
+    drawHourlyChart(M, chartTop, W - M, 296);
 
-            String label;
-            if (i == 1) label = "明天";
-            else if (i == 2) label = "后天";
-            else {
-                if (hasTime) label = String("周") + wd[(t->tm_wday + i) % 7];
-                else label = String("第3天");
-            }
-            u8g2Fonts.drawUTF8(fx0, lbas, label.c_str());
-            drawWeatherIcon(iconForCode(wx.days[i].code), true, fx0 + 30, mid - dIcon / 2, dIcon);
-
-            String range = String((int)lroundf(wx.days[i].tmin)) + "～" + String((int)lroundf(wx.days[i].tmax)) + "℃";
-            int rx = fx0 + 30 + dIcon + 6;
-            u8g2Fonts.drawUTF8(rx, lbas, range.c_str());
-
-            if (wx.days[i].pop >= 30) {
-                String ps = String(wx.days[i].pop) + "%";
-                int pw = u8g2Fonts.getUTF8Width(ps.c_str());
-                int rangeEnd = rx + u8g2Fonts.getUTF8Width(range.c_str());
-                if (W - M - pw > rangeEnd + 2)
-                    u8g2Fonts.drawUTF8(W - M - pw, lbas, ps.c_str());
-            }
-            if (i > 1) dottedH(fx0, W - M, top);
-        }
-
-        // ── 底部 24h 图表 ──
-        int currentBottom = max(curTop + iconSize, textTop + 2 * 15 + 4);
-        int chartTop = max(currentBottom, curTop + 100) + 6;
-        display.fillRect(M, chartTop - 4, W - 2 * M, 1, GxEPD_BLACK);
-        drawHourlyChart(M, chartTop, W - M, 296);
-    } while (display.nextPage());
+    epdPush(display.fb);
 }
 
 // ── 天气请求 ────────────────────────────────────────────
@@ -620,29 +745,48 @@ static void runPortal() {
 
 // ── 睡眠 ────────────────────────────────────────────────
 static void sleepNow(uint64_t sec) {
-    display.hibernate();
+    epdSleep();
     WiFi.disconnect(true);
     WiFi.mode(WIFI_OFF);
-    Serial.printf("[SLEEP] deep sleep %llu s\n", (unsigned long long)sec);
+    Serial.printf("[SLEEP] deep sleep %llu s (%llu h)\n",
+                  (unsigned long long)sec, (unsigned long long)(sec / 3600));
     Serial.flush();
     esp_sleep_enable_timer_wakeup(sec * 1000000ULL);
     esp_deep_sleep_start();
+}
+
+// 距下一个 4 小时整点的秒数（用 NTP 时间算）
+static uint64_t secondsToNextBoundary() {
+    time_t now = time(nullptr);
+    struct tm t;
+    localtime_r(&now, &t);
+    int secOfDay = t.tm_hour * 3600 + t.tm_min * 60 + t.tm_sec;
+    int period = REFRESH_HOURS * 3600;
+    int into = secOfDay % period;
+    int remain = period - into;
+    if (remain < 30) remain += period;   // 刚过整点就等下一轮
+    return (uint64_t)remain;
 }
 
 // ── setup ───────────────────────────────────────────────
 void setup() {
     Serial.begin(115200);
     delay(200);
-    Serial.println("\n[InkWeather] boot");
+    Serial.println("\n[InkWeather] boot (SSD1619 / HINK-E042A13-A0)");
 
     pinMode(PIN_BOOT, INPUT_PULLUP);
+    pinMode(PIN_EPD_CS, OUTPUT);  digitalWrite(PIN_EPD_CS, HIGH);
+    pinMode(PIN_EPD_DC, OUTPUT);  digitalWrite(PIN_EPD_DC, HIGH);
+    pinMode(PIN_EPD_RST, OUTPUT); digitalWrite(PIN_EPD_RST, HIGH);
+    pinMode(PIN_EPD_BUSY, INPUT_PULLUP);
 
-    // 初始化屏幕（C3 的 SPI.begin 必须给真实 MISO，-1 会失败）
+    // C3 的 SPI.begin 必须给真实 MISO（-1 会失败），GPIO5 只是占位不接
     SPI.begin(PIN_EPD_SCK, 5, PIN_EPD_MOSI, PIN_EPD_CS);
-    display.epd2.selectSPI(SPI, SPISettings(4000000, MSBFIRST, SPI_MODE0));
-    display.init(0);
-    display.setRotation(0);
+    SPI.beginTransaction(SPISettings(4000000, MSBFIRST, SPI_MODE0));
+
+    epdInit();
     u8g2Fonts.begin(display);
+    epdClearWhite();          // 先刷一屏纯白，清掉旧残影
 
     // 长按 BOOT 2 秒 → 清除 WiFi 配置
     if (digitalRead(PIN_BOOT) == LOW) {
@@ -684,18 +828,35 @@ void setup() {
     configTime(8 * 3600, 0, "ntp.aliyun.com", "pool.ntp.org", "time.windows.com");
     struct tm tmnow;
     memset(&tmnow, 0, sizeof(tmnow));
-    if (!getLocalTime(&tmnow, 8000)) {
-        Serial.println("[NTP] sync failed");
+    bool haveTime = getLocalTime(&tmnow, 8000);
+    if (!haveTime) Serial.println("[NTP] sync failed");
+
+    // 如果离整点还差不到 90 秒，等一下子就到整点再刷
+    if (haveTime) {
+        int secOfDay = tmnow.tm_hour * 3600 + tmnow.tm_min * 60 + tmnow.tm_sec;
+        int into = secOfDay % (REFRESH_HOURS * 3600);
+        int remain = REFRESH_HOURS * 3600 - into;
+        if (remain <= 90) {
+            Serial.printf("[TIME] wait %d s to next boundary\n", remain);
+            delay((remain + 1) * 1000);
+        }
     }
 
     // 拉天气
     if (!fetchWeather()) {
-        showMessage("天气获取失败", "120 分钟后自动重试");
-        sleepNow(REFRESH_SEC);
+        showMessage("天气获取失败", "4 小时后自动重试");
+        uint64_t s = haveTime ? secondsToNextBoundary() : REFRESH_SEC;
+        sleepNow(s);
     }
 
+    // 刷新时间取此刻
+    struct tm now2;
+    if (getLocalTime(&now2, 100)) tmnow = now2;
+
     drawWeather(&tmnow);
-    sleepNow(REFRESH_SEC);
+
+    uint64_t sleepSec = haveTime ? secondsToNextBoundary() : REFRESH_SEC;
+    sleepNow(sleepSec);
 }
 
 void loop() {
