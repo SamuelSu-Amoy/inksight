@@ -139,6 +139,9 @@ static void epdInit() {
 
 // 传一整屏数据：Y 递减模式 → 先送最底行（row 299）最后送 row 0
 static void epdWritePlane(uint8_t cmd, const uint8_t *data, bool fillZero) {
+    // 每次写平面都把地址指针复位到窗口起点（X=0, Y=299）
+    epdCmd(0x4E); epdData(0x00);
+    epdCmd(0x4F); epdData2(0x2B, 0x01);
     epdCmd(cmd);
     digitalWrite(PIN_EPD_DC, HIGH);
     digitalWrite(PIN_EPD_CS, LOW);
