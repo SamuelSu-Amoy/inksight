@@ -2,7 +2,7 @@
  * 同安看板（iDevice ESP32-S3 + 5.83" 四色 648x480 JD79665）
  *
  * 布局（参照 InkBoard）：
- *   左列（窄）：日期（大字）＋星期＋农历＋干支＋简易黄历
+ *   左列（窄）：日期（居中，周末/节假日红色）＋星期＋农历＋历史上的今天
  *   右上：厦门·同安 天气（InkBoard 天气屏样式：图标+7段温度+三行详情+三日列+24h 曲线图）
  *   右下：接下来的倒计时（稍小） + 更新时间
  *
@@ -292,34 +292,36 @@ static void drawWeatherIcon(IconKind k, int x, int y, int s, uint16_t col) {
     }
 }
 
-// ── 日期/农历/黄历/倒计时数据 ────────────────────────────
+// ── 日期/农历/倒计时数据 ────────────────────────────────
 static const char *WD_CN[7] = {"日", "一", "二", "三", "四", "五", "六"};
-static const char *ZODIAC[12] = {"鼠", "牛", "虎", "兔", "龙", "蛇", "马", "羊", "猴", "鸡", "狗", "猪"};
 
-struct Huangli { const char *yi; const char *ji; };
-static const Huangli JIANCHU[12] = {
-    {"出行 上任 会友", "动土 开仓"},
-    {"除服 疗病 出行", "求官 上任"},
-    {"祈福 结亲 开市", "服药 求医"},
-    {"修造 涂泥 安床", "祈福 求嗣"},
-    {"交易 签约 纳财", "诉讼 出行"},
-    {"祈福 祭祀 求子", "开市 交易"},
-    {"破屋 求医 解除", "诸事不宜"},
-    {"祭祀 安床 修造", "登高 行船"},
-    {"嫁娶 开市 出行", "诉讼 争执"},
-    {"纳财 收账 进人", "安葬 出行"},
-    {"开市 出行 求财", "安葬 动土"},
-    {"安葬 筑堤 收藏", "开市 出行"},
+// ── 法定节假日（国办 2025/2026 年通知：2026、2027 全年）──
+struct HoliRange { uint8_t y, m1, d1, m2, d2; };
+static const HoliRange HOLI_RANGES[] = {
+    {26, 1, 1, 1, 3},   {26, 2, 15, 2, 23}, {26, 4, 4, 4, 6},
+    {26, 5, 1, 5, 5},   {26, 6, 19, 6, 21}, {26, 9, 25, 9, 27},
+    {26, 10, 1, 10, 7}, {27, 1, 1, 1, 3},   {27, 2, 5, 2, 13},
+    {27, 4, 3, 4, 5},   {27, 5, 1, 5, 5},   {27, 6, 9, 6, 9},
+    {27, 9, 15, 9, 15}, {27, 10, 1, 10, 7},
 };
-static const char *JIANCHU_NAME[12] = {"建", "除", "满", "平", "定", "执", "破", "危", "成", "收", "开", "闭"};
-static const char *ZHI_CN[12] = {"子", "丑", "寅", "卯", "辰", "巳", "午", "未", "申", "酉", "戌", "亥"};
-static const char *PENGZU_STEM[10] = {
-    "甲不开仓", "乙不栽植", "丙不修灶", "丁不剃头", "戊不受田",
-    "己不破券", "庚不经络", "辛不合酱", "壬不汲水", "癸不词讼"};
-static const char *PENGZU_ZHI[12] = {
-    "子不问卜", "丑不冠带", "寅不祭祀", "卯不穿井", "辰不哭泣", "巳不远行",
-    "午不苫盖", "未不服药", "申不安床", "酉不会客", "戌不吃犬", "亥不嫁娶"};
-static const char *SHA_FANG[12] = {"南", "东", "北", "西", "南", "东", "北", "西", "南", "东", "北", "西"};
+// 调休上班日（落在周末但需要上班 → 不标红）
+struct AdjWorkday { uint8_t y, m, d; };
+static const AdjWorkday ADJ_WORKDAYS[] = {
+    {26, 1, 4},  {26, 2, 14}, {26, 2, 28}, {26, 5, 9},  {26, 9, 20}, {26, 10, 10},
+    {27, 1, 31}, {27, 2, 14}, {27, 5, 8},  {27, 9, 26}, {27, 10, 9},
+};
+
+/** 周末或法定节假日（调休上班的周末除外）→ 休息日 */
+static bool isRestDay(int Y, int M, int D, int wday) {
+    int y2 = Y % 100;
+    for (auto &w : ADJ_WORKDAYS)
+        if (w.y == y2 && w.m == M && w.d == D) return false;
+    for (auto &h : HOLI_RANGES) {
+        if (h.y != y2 || h.m1 != M) continue;
+        if (D >= h.d1 && D <= h.d2) return true;
+    }
+    return wday == 0 || wday == 6;
+}
 
 static long daysOf(int y, int m, int d) {
     int yy = y - (m <= 2);
@@ -376,6 +378,147 @@ static int buildCountdown(int y, int m, int d, CdItem out[3]) {
     int cnt = n < 3 ? n : 3;
     for (int i = 0; i < cnt; i++) out[i] = all[i];
     return cnt;
+}
+
+// ── 每日斯多葛（DeepSeek AI 生成，失败回退内置语录）─────
+
+static String gStoicQuote, gStoicAuthor, gStoicInsight;
+
+/** wqy 小字自动换行；超出 maxLines 行时在末行右侧截断补 …；返回实际行数 */
+static int drawWrapped(const char *s, int x, int y, int maxW, int lineH, int maxLines,
+                       uint16_t col, const uint8_t *font) {
+    u8g2Fonts.setFont(font);
+    u8g2Fonts.setForegroundColor(col);
+    int lines = 1;
+    int cx = x, rowY = y;
+    const char *p = s;
+    const int ew = u8g2Fonts.getUTF8Width("…");
+    while (*p) {
+        int len = 1;
+        uint8_t c = (uint8_t)*p;
+        if (c >= 0xF0) len = 4; else if (c >= 0xE0) len = 3; else if (c >= 0xC0) len = 2;
+        char buf[5] = {0, 0, 0, 0, 0};
+        for (int i = 0; i < len && p[i]; i++) buf[i] = p[i];
+        int w = u8g2Fonts.getUTF8Width(buf);
+        if (cx + w > x + maxW && cx > x) {
+            lines++;
+            rowY += lineH;
+            cx = x;
+            if (lines > maxLines) {
+                u8g2Fonts.drawUTF8(x + maxW - ew, rowY - lineH, "…");
+                return maxLines;
+            }
+        }
+        u8g2Fonts.drawUTF8(cx, rowY, buf);
+        cx += w;
+        p += len;
+    }
+    return lines;
+}
+
+static void stoicFallback(int yday) {
+    const StoicQuote &q = STOIC_QUOTES[(yday >= 0 ? yday % STOIC_N : 0)];
+    gStoicQuote = q.text;
+    gStoicAuthor = q.src;
+    gStoicInsight = "";
+}
+
+/** 解析 AI 输出：第1行引文、第2行"——出处"、其余为解读 */
+static bool parseStoicContent(const String &content) {
+    String ls[8];
+    int n = 0, start = 0;
+    while (n < 8) {
+        int nl = content.indexOf('\n', start);
+        String seg = (nl < 0) ? content.substring(start) : content.substring(start, nl);
+        seg.replace("*", "");
+        seg.trim();
+        if (seg.length()) ls[n++] = seg;
+        if (nl < 0) break;
+        start = nl + 1;
+    }
+    if (n < 2) return false;
+    int ai = -1;
+    for (int i = 1; i < n; i++)
+        if (ls[i].startsWith("——") || ls[i].startsWith("—") || ls[i].startsWith("--")) { ai = i; break; }
+    if (ai < 0) return false;
+    String q = ls[0];
+    if (q.startsWith("「") || q.startsWith("\"") || q.startsWith("“")) q = q.substring(1);
+    if (q.endsWith("」") || q.endsWith("\"") || q.endsWith("”")) q = q.substring(0, q.length() - 1);
+    String ins;
+    for (int i = ai + 1; i < n; i++) { if (ins.length()) ins += " "; ins += ls[i]; }
+    ins.trim();
+    gStoicQuote = q;
+    gStoicAuthor = ls[ai];
+    gStoicInsight = ins;
+    return gStoicQuote.length() > 2 && gStoicAuthor.length() > 2;
+}
+
+static bool fetchStoic(int Y, int M, int D) {
+    prefs.begin("inkw", true);
+    String key = prefs.getString("dsk", "");
+    prefs.end();
+    key.trim();
+    if (key.length() < 10) {
+        Serial.println("[STOIC] no api key, use builtin");
+        return false;
+    }
+
+    WiFiClientSecure client;
+    client.setInsecure();
+    client.setTimeout(30000);
+    HTTPClient http;
+    http.setTimeout(30000);
+    if (!http.begin(client, "https://api.deepseek.com/chat/completions")) return false;
+    http.addHeader("Content-Type", "application/json");
+    http.addHeader("Authorization", "Bearer " + key);
+
+    const char *sys =
+        "你是斯多葛哲学导师。严格按以下三行输出，不要输出任何其他内容："
+        "第一行：一条真实的斯多葛经典引文的中文翻译，不超过18个字，不加引号；"
+        "第二行：以——开头，给出作者与著作（例如：——马可·奥勒留《沉思录》）；"
+        "第三行：直接开始写一段80字左右的中文解读，结合当代日常生活，不要加任何前缀。";
+    char today[48];
+    snprintf(today, sizeof(today), "%d年%d月%d日", Y, M, D);
+
+    JsonDocument req;
+    req["model"] = "deepseek-chat";
+    req["temperature"] = 1.2;
+    req["max_tokens"] = 350;
+    JsonArray msgs = req["messages"].to<JsonArray>();
+    JsonObject m1 = msgs.add<JsonObject>(); m1["role"] = "system"; m1["content"] = sys;
+    JsonObject m2 = msgs.add<JsonObject>();
+    m2["role"] = "user";
+    m2["content"] = String("今天是") + today + "，请给出今日斯多葛格言，主题每天不同。";
+
+    String body;
+    serializeJson(req, body);
+    int code = http.POST(body);
+    Serial.printf("[STOIC] HTTP %d\n", code);
+    if (code != 200) { http.end(); return false; }
+    String payload = http.getString();
+    http.end();
+
+    JsonDocument doc;
+    if (deserializeJson(doc, payload)) return false;
+    const char *content = doc["choices"][0]["message"]["content"] | "";
+    return parseStoicContent(String(content));
+}
+
+static void drawStoic() {
+    const int CX = 92, TX = 14, maxW = 154;
+    int tw = txtW(u8g2_font_wqy16_t_gb2312, "每日斯多葛");
+    txt(CX - tw / 2, 240, u8g2_font_wqy16_t_gb2312, "每日斯多葛", COL_RED);
+
+    int y = 268;
+    int used = drawWrapped(gStoicQuote.c_str(), TX, y, maxW, 20, 2, COL_BLACK,
+                           u8g2_font_wqy16_t_gb2312);
+    y += used * 20 + 2;
+    int aw = txtW(u8g2_font_wqy12_t_gb2312, gStoicAuthor);
+    txt(TX + maxW - aw, y + 12, u8g2_font_wqy12_t_gb2312, gStoicAuthor, COL_RED);
+    y += 24;
+    if (gStoicInsight.length())
+        drawWrapped(gStoicInsight.c_str(), TX, y, maxW, 15, 6, COL_BLACK,
+                    u8g2_font_wqy12_t_gb2312);
 }
 
 // ── 天气请求 ────────────────────────────────────────────
@@ -475,10 +618,13 @@ static void runPortal() {
     web.on("/save", HTTP_POST, [&web]() {
         String s = web.arg("ssid");
         String p = web.arg("pass");
-        if (s.length() == 0) { web.send(400, "text/plain; charset=utf-8", "SSID 不能为空"); return; }
+        String k = web.arg("dsk");
         prefs.begin("inkw", false);
-        prefs.putString("ssid", s);
-        prefs.putString("pass", p);
+        if (s.length()) {                    // ssid 留空则只更新 API Key
+            prefs.putString("ssid", s);
+            prefs.putString("pass", p);
+        }
+        prefs.putString("dsk", k);
         prefs.end();
         web.send(200, "text/html; charset=utf-8", "<meta charset=utf-8><h3>已保存，正在重启…</h3>");
         delay(1200);
@@ -570,15 +716,20 @@ static void drawHourlyChart(int x0, int y0, int x1, int y1) {
         int bx = PX(i) - barW / 2;
         if (h > 0) {
             display.drawRect(bx, barsBottom - h, barW, h, COL_BLACK);
-            for (int yy = barsBottom - h + 1; yy < barsBottom - 1; yy++)
-                for (int xx = bx + 1; xx < bx + barW - 1; xx++)
-                    if (((xx + yy) & 1) == 0) display.drawPixel(xx, yy, COL_BLACK);
+            if (p >= 60)      display.fillRect(bx + 1, barsBottom - h + 1, barW - 2, h - 2, COL_RED);
+            else if (p >= 25) display.fillRect(bx + 1, barsBottom - h + 1, barW - 2, h - 2, COL_YELLOW);
+            else {
+                for (int yy = barsBottom - h + 1; yy < barsBottom - 1; yy++)
+                    for (int xx = bx + 1; xx < bx + barW - 1; xx++)
+                        if (((xx + yy) & 1) == 0) display.drawPixel(xx, yy, COL_BLACK);
+            }
         }
         char nb[8];
         snprintf(nb, sizeof(nb), "%d", p);
         int nw = u8g2Fonts.getUTF8Width(nb);
         int nx = PX(i) - nw / 2;
         if (nx > lastRight + 1) {
+            u8g2Fonts.setForegroundColor((p >= 60) ? COL_RED : COL_BLACK);
             u8g2Fonts.drawUTF8(nx, barsBottom - h - 3, nb);
             lastRight = nx + nw;
         }
@@ -623,30 +774,37 @@ static void drawDashboard(const struct tm *t, const LunarDate *ld, bool haveLuna
     u8g2Fonts.setBackgroundColor(COL_WHITE);
     u8g2Fonts.setForegroundColor(COL_BLACK);
 
-    // ══ 左列（窄）：日期 + 农历 + 黄历 ═══════════════════
+    // ══ 左列（窄）：日期（居中，休息日红色）+ 农历 + 历史上的今天 ══
     const int LX = 14;
+    const int CX = 92;              // 左列文本区中心 (14+170)/2
     if (hasTime) {
         int Y = t->tm_year + 1900, M = t->tm_mon + 1, D = t->tm_mday;
+        bool rest = isRestDay(Y, M, D, t->tm_wday);
+        uint16_t dateCol = rest ? COL_RED : COL_BLACK;
 
         char ym[32];
         snprintf(ym, sizeof(ym), "%d年%d月", Y, M);
-        txt(LX, 40, u8g2_font_wqy12_t_gb2312, ym, COL_BLACK);
+        int ymW = txtW(u8g2_font_wqy12_t_gb2312, ym);
+        txt(CX - ymW / 2, 40, u8g2_font_wqy12_t_gb2312, ym, dateCol);
 
         // 大号日期
         int cS = 3;
-        drawBigNumber(D, LX, 48, cS, COL_BLACK);
+        drawBigNumber(D, CX - size7w(cS, (D > 9) ? 2 : 1) / 2, 48, cS, dateCol);
 
         // 星期
         char wd[24];
         snprintf(wd, sizeof(wd), "星期%s", WD_CN[t->tm_wday % 7]);
-        txt(LX, 140, u8g2_font_wqy16_t_gb2312, wd, COL_BLACK);
+        int wdW = txtW(u8g2_font_wqy16_t_gb2312, wd);
+        txt(CX - wdW / 2, 140, u8g2_font_wqy16_t_gb2312, wd, dateCol);
 
-        // 农历
+        // 农历（整行居中）
         if (haveLunar && ld) {
-            int lw = txtW(u8g2_font_wqy12_t_gb2312, "农历");
-            txt(LX, 172, u8g2_font_wqy12_t_gb2312, "农历", COL_RED);
             String lunar = String(lunarMonthName(ld->month, ld->leap)) + lunarDayName(ld->day);
-            txt(LX + lw + 4, 172, u8g2_font_wqy16_t_gb2312, lunar, COL_BLACK);
+            int tagW = txtW(u8g2_font_wqy12_t_gb2312, "农历");
+            int lw = txtW(u8g2_font_wqy16_t_gb2312, lunar);
+            int x0 = CX - (tagW + 4 + lw) / 2;
+            txt(x0, 172, u8g2_font_wqy12_t_gb2312, "农历", COL_RED);
+            txt(x0 + tagW + 4, 172, u8g2_font_wqy16_t_gb2312, lunar, COL_BLACK);
 
             char gzY[8], gzM[8], gzD[8];
             ganzhiYear(ld->year, gzY);
@@ -654,35 +812,14 @@ static void drawDashboard(const struct tm *t, const LunarDate *ld, bool haveLuna
             ganzhiDay(Y, M, D, gzD);
             char line[64];
             snprintf(line, sizeof(line), "%s年 %s月 %s日", gzY, gzM, gzD);
-            txt(LX, 198, u8g2_font_wqy12_t_gb2312, line, COL_BLACK);
+            int gw = txtW(u8g2_font_wqy12_t_gb2312, line);
+            txt(CX - gw / 2, 198, u8g2_font_wqy12_t_gb2312, line, COL_BLACK);
         }
     }
     display.fillRect(LX, 212, LEFT_W - LX - 8, 2, COL_BLACK);
 
-    if (hasTime && haveLunar && ld) {
-        int Y = t->tm_year + 1900, M = t->tm_mon + 1, D = t->tm_mday;
-        int jc = jianchuIndex(Y, M, D, *ld);
-
-        txt(LX, 240, u8g2_font_wqy16_t_gb2312, "宜", COL_RED);
-        txt(LX + 32, 240, u8g2_font_wqy16_t_gb2312, JIANCHU[jc].yi, COL_BLACK);
-
-        txt(LX, 284, u8g2_font_wqy16_t_gb2312, "忌", COL_BLACK);
-        txt(LX + 32, 284, u8g2_font_wqy16_t_gb2312, JIANCHU[jc].ji, COL_BLACK);
-
-        String jcLine = String("建除十二神 · ") + JIANCHU_NAME[jc] + "日";
-        txt(LX, 322, u8g2_font_wqy12_t_gb2312, jcLine, COL_BLACK);
-
-        int dgz = dayGanzhiIndex(Y, M, D);
-        int ds = dgz % 10, db = dgz % 12;
-
-        txt(LX, 346, u8g2_font_wqy12_t_gb2312, "彭祖百忌", COL_BLACK);
-        txt(LX, 366, u8g2_font_wqy12_t_gb2312,
-            String(PENGZU_STEM[ds]) + " " + PENGZU_ZHI[db], COL_BLACK);
-
-        int chong = (db + 6) % 12;
-        String cs = String("冲") + ZODIAC[chong] + "(" + ZHI_CN[chong] + ") · 煞" + SHA_FANG[db];
-        txt(LX, 392, u8g2_font_wqy12_t_gb2312, cs, COL_BLACK);
-    }
+    // ── 左下：每日斯多葛 ──
+    drawStoic();
 
     // ── 左右竖分隔线 ──
     display.fillRect(VLINE_X, 12, 2, 456, COL_BLACK);
@@ -890,6 +1027,13 @@ void setup() {
         Serial.println("[WX] fail, draw without weather");
     }
 
+    if (haveTime) {
+        if (!fetchStoic(tmnow.tm_year + 1900, tmnow.tm_mon + 1, tmnow.tm_mday))
+            stoicFallback(tmnow.tm_yday);
+    } else {
+        stoicFallback(-1);
+    }
+
     struct tm now2;
     if (getLocalTime(&now2, 100)) tmnow = now2;
 
@@ -900,3 +1044,4 @@ void setup() {
 }
 
 void loop() {}
+() {}
