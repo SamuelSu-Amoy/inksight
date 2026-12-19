@@ -81,8 +81,25 @@ static void hardwareReset() {
 
 static bool s_spiStarted = false;
 
+static bool s_gpioDone = false;
+
+static void gpioSetup() {
+    if (s_gpioDone) return;
+    pinMode(PIN_EPD_BUSY, INPUT);
+    pinMode(PIN_EPD_RST, OUTPUT);
+    pinMode(PIN_EPD_DC, OUTPUT);
+    pinMode(PIN_EPD_CS, OUTPUT);
+    pinMode(PIN_EPD_SCK, OUTPUT);
+    pinMode(PIN_EPD_MOSI, OUTPUT);
+    digitalWrite(PIN_EPD_RST, HIGH);
+    digitalWrite(PIN_EPD_CS, HIGH);
+    digitalWrite(PIN_EPD_SCK, LOW);
+    s_gpioDone = true;
+}
+
 static void startSpi() {
     if (s_spiStarted) return;
+    gpioSetup();
     SPI.begin(PIN_EPD_SCK, PIN_EPD_MISO, PIN_EPD_MOSI, PIN_EPD_CS);
     s_spiStarted = true;
 }
