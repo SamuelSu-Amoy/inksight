@@ -28,6 +28,7 @@
 
 #include "epd_jd79665.h"
 #include "lunar.h"
+#include "stoic_data.h"
 
 // ── 引脚（iDevice ESP32-S3 N16R8）───────────────────────
 #define PIN_BOOT      0
@@ -1044,4 +1045,3 @@ void setup() {
 }
 
 void loop() {}
-() {}
