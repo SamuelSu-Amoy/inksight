@@ -75,6 +75,7 @@ static void hardwareReset() {
     digitalWrite(PIN_EPD_RST, HIGH);
     delay(50);
     waitBusy("reset", 5000);
+    Serial.printf("[EPD] busy pin after reset = %d\n", digitalRead(PIN_EPD_BUSY));
 }
 
 // ── 控制器初始化（每次复位后都要做）────────────────────
