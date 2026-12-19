@@ -2,8 +2,9 @@
  * 同安看板（iDevice ESP32-S3 + 5.83" 四色 648x480 JD79665）
  *
  * 布局（参照 InkBoard）：
- *   左列（窄）：日期（居中，周末/节假日红色）＋星期＋农历＋历史上的今天
- *   右上：厦门·同安 天气（InkBoard 天气屏样式：图标+7段温度+三行详情+三日列+24h 曲线图）
+ *   左列（窄）：日期（居中，周末/节假日红色）＋星期＋农历＋今日冷知识（DeepSeek 生成 / 内置库兜底）
+ *   右上：厦门·同安 天气（InkBoard 天气屏样式：图标+7段温度+三行详情+三日列+24h 曲线图，
+ *         降水概率柱彩色：<25% 黑斜纹、25-59% 黄、≥60% 红）
  *   右下：接下来的倒计时（稍小） + 更新时间
  *
  * 刷新：每 4 小时整点（0/4/8/12/16/20 点）唤醒一次，全刷后深睡
@@ -28,7 +29,7 @@
 
 #include "epd_jd79665.h"
 #include "lunar.h"
-#include "stoic_data.h"
+#include "trivia_data.h"
 
 // ── 引脚（iDevice ESP32-S3 N16R8）───────────────────────
 #define PIN_BOOT      0
@@ -381,9 +382,9 @@ static int buildCountdown(int y, int m, int d, CdItem out[3]) {
     return cnt;
 }
 
-// ── 每日斯多葛（DeepSeek AI 生成，失败回退内置语录）─────
+// ── 每日冷知识（DeepSeek AI 生成，失败回退内置库）───────
 
-static String gStoicQuote, gStoicAuthor, gStoicInsight;
+static String gTriTitle, gTriDetail;
 
 /** wqy 小字自动换行；超出 maxLines 行时在末行右侧截断补 …；返回实际行数 */
 static int drawWrapped(const char *s, int x, int y, int maxW, int lineH, int maxLines,
@@ -417,15 +418,14 @@ static int drawWrapped(const char *s, int x, int y, int maxW, int lineH, int max
     return lines;
 }
 
-static void stoicFallback(int yday) {
-    const StoicQuote &q = STOIC_QUOTES[(yday >= 0 ? yday % STOIC_N : 0)];
-    gStoicQuote = q.text;
-    gStoicAuthor = q.src;
-    gStoicInsight = "";
+static void triviaFallback(int yday) {
+    const Trivia &t = TRIVIA_ITEMS[(yday >= 0 ? yday % TRIVIA_N : 0)];
+    gTriTitle = t.title;
+    gTriDetail = t.detail;
 }
 
-/** 解析 AI 输出：第1行引文、第2行"——出处"、其余为解读 */
-static bool parseStoicContent(const String &content) {
+/** 解析 AI 输出：第1行冷知识标题，其余合并为解释 */
+static bool parseTriviaContent(const String &content) {
     String ls[8];
     int n = 0, start = 0;
     while (n < 8) {
@@ -438,29 +438,24 @@ static bool parseStoicContent(const String &content) {
         start = nl + 1;
     }
     if (n < 2) return false;
-    int ai = -1;
-    for (int i = 1; i < n; i++)
-        if (ls[i].startsWith("——") || ls[i].startsWith("—") || ls[i].startsWith("--")) { ai = i; break; }
-    if (ai < 0) return false;
-    String q = ls[0];
-    if (q.startsWith("「") || q.startsWith("\"") || q.startsWith("“")) q = q.substring(1);
-    if (q.endsWith("」") || q.endsWith("\"") || q.endsWith("”")) q = q.substring(0, q.length() - 1);
-    String ins;
-    for (int i = ai + 1; i < n; i++) { if (ins.length()) ins += " "; ins += ls[i]; }
-    ins.trim();
-    gStoicQuote = q;
-    gStoicAuthor = ls[ai];
-    gStoicInsight = ins;
-    return gStoicQuote.length() > 2 && gStoicAuthor.length() > 2;
+    String t = ls[0];
+    if (t.startsWith("「") || t.startsWith("\"") || t.startsWith("“")) t = t.substring(1);
+    if (t.endsWith("」") || t.endsWith("\"") || t.endsWith("”")) t = t.substring(0, t.length() - 1);
+    String d;
+    for (int i = 1; i < n; i++) { if (d.length()) d += " "; d += ls[i]; }
+    d.trim();
+    gTriTitle = t;
+    gTriDetail = d;
+    return gTriTitle.length() > 2 && gTriDetail.length() > 2;
 }
 
-static bool fetchStoic(int Y, int M, int D) {
+static bool fetchTrivia(int Y, int M, int D) {
     prefs.begin("inkw", true);
     String key = prefs.getString("dsk", "");
     prefs.end();
     key.trim();
     if (key.length() < 10) {
-        Serial.println("[STOIC] no api key, use builtin");
+        Serial.println("[TRIVIA] no api key, use builtin");
         return false;
     }
 
@@ -474,27 +469,30 @@ static bool fetchStoic(int Y, int M, int D) {
     http.addHeader("Authorization", "Bearer " + key);
 
     const char *sys =
-        "你是斯多葛哲学导师。严格按以下三行输出，不要输出任何其他内容："
-        "第一行：一条真实的斯多葛经典引文的中文翻译，不超过18个字，不加引号；"
-        "第二行：以——开头，给出作者与著作（例如：——马可·奥勒留《沉思录》）；"
-        "第三行：直接开始写一段80字左右的中文解读，结合当代日常生活，不要加任何前缀。";
+        "你是冷知识作者。严格按以下两段输出，不要输出任何其他内容："
+        "第一行：一条真实的冷知识，不超过16个字，不加引号，不要感叹号；"
+        "第二行直接开始：60到80字的补充解释，讲清楚为什么或数据依据，"
+        "语言轻松自然，全部写在同一行，不要分段。"
+        "只输出你确定真实的冷知识，不要编造数据。";
     char today[48];
     snprintf(today, sizeof(today), "%d年%d月%d日", Y, M, D);
 
     JsonDocument req;
     req["model"] = "deepseek-chat";
-    req["temperature"] = 1.2;
-    req["max_tokens"] = 350;
+    req["temperature"] = 1.3;
+    req["max_tokens"] = 300;
     JsonArray msgs = req["messages"].to<JsonArray>();
     JsonObject m1 = msgs.add<JsonObject>(); m1["role"] = "system"; m1["content"] = sys;
     JsonObject m2 = msgs.add<JsonObject>();
     m2["role"] = "user";
-    m2["content"] = String("今天是") + today + "，请给出今日斯多葛格言，主题每天不同。";
+    m2["content"] = String("今天是") + today
+                  + "，请给一条冷知识。领域随机（天文/生物/地理/历史/科技/人体/语言等），"
+                    "与常识反差越大越好，但必须真实可靠。";
 
     String body;
     serializeJson(req, body);
     int code = http.POST(body);
-    Serial.printf("[STOIC] HTTP %d\n", code);
+    Serial.printf("[TRIVIA] HTTP %d\n", code);
     if (code != 200) { http.end(); return false; }
     String payload = http.getString();
     http.end();
@@ -502,24 +500,20 @@ static bool fetchStoic(int Y, int M, int D) {
     JsonDocument doc;
     if (deserializeJson(doc, payload)) return false;
     const char *content = doc["choices"][0]["message"]["content"] | "";
-    return parseStoicContent(String(content));
+    return parseTriviaContent(String(content));
 }
 
-static void drawStoic() {
+static void drawTrivia() {
     const int CX = 92, TX = 14, maxW = 154;
-    int tw = txtW(u8g2_font_wqy16_t_gb2312, "每日斯多葛");
-    txt(CX - tw / 2, 240, u8g2_font_wqy16_t_gb2312, "每日斯多葛", COL_RED);
+    int tw = txtW(u8g2_font_wqy16_t_gb2312, "今日冷知识");
+    txt(CX - tw / 2, 240, u8g2_font_wqy16_t_gb2312, "今日冷知识", COL_RED);
 
     int y = 268;
-    int used = drawWrapped(gStoicQuote.c_str(), TX, y, maxW, 20, 2, COL_BLACK,
+    int used = drawWrapped(gTriTitle.c_str(), TX, y, maxW, 20, 2, COL_BLACK,
                            u8g2_font_wqy16_t_gb2312);
-    y += used * 20 + 2;
-    int aw = txtW(u8g2_font_wqy12_t_gb2312, gStoicAuthor);
-    txt(TX + maxW - aw, y + 12, u8g2_font_wqy12_t_gb2312, gStoicAuthor, COL_RED);
-    y += 24;
-    if (gStoicInsight.length())
-        drawWrapped(gStoicInsight.c_str(), TX, y, maxW, 15, 6, COL_BLACK,
-                    u8g2_font_wqy12_t_gb2312);
+    y += used * 20 + 6;
+    drawWrapped(gTriDetail.c_str(), TX, y, maxW, 15, 6, COL_BLACK,
+                u8g2_font_wqy12_t_gb2312);
 }
 
 // ── 天气请求 ────────────────────────────────────────────
@@ -602,7 +596,7 @@ static bool fetchWeather() {
 }
 
 // ── 配网 Portal ─────────────────────────────────────────
-static const char PORTAL_HTML[] PROGMEM = R"rawliteral(<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>InkDash 配网</title><style>body{font-family:-apple-system,sans-serif;margin:22px;background:#f6f6f6;color:#111}h2{margin:0 0 4px}p{color:#777;font-size:13px}input,button{width:100%;padding:12px;margin:8px 0;font-size:16px;box-sizing:border-box;border:1px solid #ccc;border-radius:8px}button{background:#111;color:#fff;border:0}</style></head><body><h2>InkDash 配网</h2><p>仅支持 2.4GHz WiFi</p><form method="POST" action="/save"><input name="ssid" placeholder="WiFi 名称" required><input name="pass" type="password" placeholder="WiFi 密码"><button type="submit">保存并重启</button></form></body></html>)rawliteral";
+static const char PORTAL_HTML[] PROGMEM = R"rawliteral(<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>InkDash 配网</title><style>body{font-family:-apple-system,sans-serif;margin:22px;background:#f6f6f6;color:#111}h2{margin:0 0 4px}p{color:#777;font-size:13px}input,button{width:100%;padding:12px;margin:8px 0;font-size:16px;box-sizing:border-box;border:1px solid #ccc;border-radius:8px}button{background:#111;color:#fff;border:0}</style></head><body><h2>InkDash 配网</h2><p>仅支持 2.4GHz WiFi。DeepSeek API Key 为可选项，填入后左下角为 AI 生成的冷知识，留空则显示内置冷知识库。</p><form method="POST" action="/save"><input name="ssid" placeholder="WiFi 名称" required><input name="pass" type="password" placeholder="WiFi 密码"><input name="dsk" placeholder="DeepSeek API Key（可选，sk-…）"><button type="submit">保存并重启</button></form></body></html>)rawliteral";
 
 static void runPortal() {
     WiFi.disconnect(true, true);
@@ -819,8 +813,8 @@ static void drawDashboard(const struct tm *t, const LunarDate *ld, bool haveLuna
     }
     display.fillRect(LX, 212, LEFT_W - LX - 8, 2, COL_BLACK);
 
-    // ── 左下：每日斯多葛 ──
-    drawStoic();
+    // ── 左下：今日冷知识 ──
+    drawTrivia();
 
     // ── 左右竖分隔线 ──
     display.fillRect(VLINE_X, 12, 2, 456, COL_BLACK);
@@ -1029,10 +1023,10 @@ void setup() {
     }
 
     if (haveTime) {
-        if (!fetchStoic(tmnow.tm_year + 1900, tmnow.tm_mon + 1, tmnow.tm_mday))
-            stoicFallback(tmnow.tm_yday);
+        if (!fetchTrivia(tmnow.tm_year + 1900, tmnow.tm_mon + 1, tmnow.tm_mday))
+            triviaFallback(tmnow.tm_yday);
     } else {
-        stoicFallback(-1);
+        triviaFallback(-1);
     }
 
     struct tm now2;
