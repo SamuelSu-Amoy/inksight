@@ -299,6 +299,15 @@ static const Huangli JIANCHU[12] = {
 };
 static const char *JIANCHU_NAME[12] = {"建", "除", "满", "平", "定", "执", "破", "危", "成", "收", "开", "闭"};
 
+static const char *ZHI_CN[12] = {"子", "丑", "寅", "卯", "辰", "巳", "午", "未", "申", "酉", "戌", "亥"};
+static const char *PENGZU_STEM[10] = {
+    "甲不开仓", "乙不栽植", "丙不修灶", "丁不剃头", "戊不受田",
+    "己不破券", "庚不经络", "辛不合酱", "壬不汲水", "癸不词讼"};
+static const char *PENGZU_ZHI[12] = {
+    "子不问卜", "丑不冠带", "寅不祭祀", "卯不穿井", "辰不哭泣", "巳不远行",
+    "午不苫盖", "未不服药", "申不安床", "酉不会客", "戌不吃犬", "亥不嫁娶"};
+static const char *SHA_FANG[12] = {"南", "东", "北", "西", "南", "东", "北", "西", "南", "东", "北", "西"};
+
 static long daysOf(int y, int m, int d) {
     // Howard Hinnant
     int yy = y - (m <= 2);
@@ -538,6 +547,18 @@ static void drawDashboard(const struct tm *t, const LunarDate *ld, bool haveLuna
         // 十二建星名
         String jcLine = String("建除十二神 · ") + JIANCHU_NAME[jc] + "日";
         txt(lx, 344, u8g2_font_wqy12_t_gb2312, jcLine, COL_BLACK);
+
+        int dgz = dayGanzhiIndex(t->tm_year + 1900, t->tm_mon + 1, t->tm_mday);
+        int ds = dgz % 10, db = dgz % 12;
+
+        // 彭祖百忌
+        String pz = String("彭祖百忌  ") + PENGZU_STEM[ds] + "  " + PENGZU_ZHI[db];
+        txt(lx, 378, u8g2_font_wqy12_t_gb2312, pz, COL_BLACK);
+
+        // 冲煞
+        int chong = (db + 6) % 12;
+        String cs = String("冲") + ZODIAC[chong] + "(" + ZHI_CN[chong] + ") · 煞" + SHA_FANG[db];
+        txt(lx, 406, u8g2_font_wqy12_t_gb2312, cs, COL_BLACK);
     }
     txt(lx, 448, u8g2_font_wqy12_t_gb2312, "简易黄历 · 仅供参考", COL_BLACK);
 
