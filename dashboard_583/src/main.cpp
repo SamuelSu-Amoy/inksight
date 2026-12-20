@@ -818,6 +818,7 @@ static void drawDashboard(const struct tm *t, const LunarDate *ld, bool haveLuna
 
     // ── 左下：接下来的倒计时 ──
     {
+        const int CW = LEFT_W - LX - 10;   // 154 左列有效宽度
         int tw2 = txtW(u8g2_font_wqy16_t_gb2312, "接下来");
         txt(CX - tw2 / 2, 240, u8g2_font_wqy16_t_gb2312, "接下来", COL_RED);
         int y = 268;
@@ -827,7 +828,7 @@ static void drawDashboard(const struct tm *t, const LunarDate *ld, bool haveLuna
             snprintf(dys, sizeof(dys), "%d 天", cd[i].days);
             int w = txtW(u8g2_font_wqy16_t_gb2312, dys);
             uint16_t dcol = (cd[i].days <= 7) ? COL_RED : COL_BLACK;
-            txt(TX + maxW - w, y, u8g2_font_wqy16_t_gb2312, dys, dcol);
+            txt(TX + CW - w, y, u8g2_font_wqy16_t_gb2312, dys, dcol);
 
             char dt[24];
             snprintf(dt, sizeof(dt), "%d-%02d-%02d", cd[i].y, cd[i].m, cd[i].d);
