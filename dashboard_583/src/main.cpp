@@ -471,9 +471,9 @@ static bool fetchTrivia(int Y, int M, int D) {
     const char *sys =
         "你是冷知识作者。严格按以下两段输出，不要输出任何其他内容："
         "第一行：一条真实的冷知识，不超过12个字，不加引号，不要感叹号；"
-        "第二行直接开始：不超过30字的补充解释，讲清楚原因或数据依据，"
+        "第二行直接开始：不超过80字的补充解释，讲清楚原因或数据依据，"
         "语言轻松自然，全部写在同一行，不要分段。"
-        "标题和解释合计不超过50个字。"
+        "标题和解释合计不超过90个字。"
         "只输出你确定真实的冷知识，不要编造数据。";
     char today[48];
     snprintf(today, sizeof(today), "%d年%d月%d日", Y, M, D);
@@ -481,7 +481,7 @@ static bool fetchTrivia(int Y, int M, int D) {
     JsonDocument req;
     req["model"] = "deepseek-chat";
     req["temperature"] = 1.3;
-    req["max_tokens"] = 200;
+    req["max_tokens"] = 300;
     JsonArray msgs = req["messages"].to<JsonArray>();
     JsonObject m1 = msgs.add<JsonObject>(); m1["role"] = "system"; m1["content"] = sys;
     JsonObject m2 = msgs.add<JsonObject>();
@@ -507,13 +507,13 @@ static bool fetchTrivia(int Y, int M, int D) {
 static void drawTrivia() {
     const int CX = 92, TX = 14, maxW = 154;
     int tw = txtW(u8g2_font_wqy16_t_gb2312, "今日冷知识");
-    txt(CX - tw / 2, 236, u8g2_font_wqy16_t_gb2312, "今日冷知识", COL_RED);
+    txt(CX - tw / 2, 232, u8g2_font_wqy16_t_gb2312, "今日冷知识", COL_RED);
 
-    int y = 258;                       // 标题 wqy16
+    int y = 250;                       // 标题 wqy16，最多 4 行
     int used = drawWrapped(gTriTitle.c_str(), TX, y, maxW, 20, 4, COL_BLACK,
                            u8g2_font_wqy16_t_gb2312);
-    y += used * 20 + 6;
-    drawWrapped(gTriDetail.c_str(), TX, y, maxW, 16, 3, COL_BLACK,
+    y += used * 20 + 8;
+    drawWrapped(gTriDetail.c_str(), TX, y, maxW, 16, 8, COL_BLACK,
                 u8g2_font_wqy14_t_gb2312);
 }
 
