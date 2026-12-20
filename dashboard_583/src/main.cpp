@@ -5,7 +5,7 @@
  *   左列（窄）：日期（居中，周末/节假日红色）＋星期＋农历；左下：接下来的倒计时
  *   右上：厦门·同安 天气（InkBoard 天气屏样式：图标+7段温度+三行详情+三日列+24h 曲线图，
  *         降水概率柱彩色：<25% 黑斜纹、25-59% 黄、≥60% 红）
- *   右下：今日冷知识（DeepSeek 生成 / 内置库兜底）+ 更新时间
+ *   右下：今日冷知识（DeepSeek 生成 / 内置库兜底），与天气间以横线分隔
  *
  * 刷新：每 4 小时整点（0/4/8/12/16/20 点）唤醒一次，全刷后深睡
  * 配网：首次上电或长按 BOOT(GPIO0) 2 秒 → AP "InkWeather"（密码 12345678）→ 192.168.4.1
@@ -508,10 +508,11 @@ static void drawTrivia() {
     const int TX = RXM;                 // 188
     const int maxW = RXR - RXM;         // 446
     const int TCX = RXM + maxW / 2;     // 411
+    display.fillRect(RXM, 348, maxW, 2, COL_BLACK);   // 天气与冷知识之间的分隔横线
     int tw = txtW(u8g2_font_wqy16_t_gb2312, "今日冷知识");
-    txt(TCX - tw / 2, 358, u8g2_font_wqy16_t_gb2312, "今日冷知识", COL_RED);
+    txt(TCX - tw / 2, 366, u8g2_font_wqy16_t_gb2312, "今日冷知识", COL_RED);
 
-    int y = 382;                       // 标题 wqy16（宽区一行放下）
+    int y = 390;                       // 标题 wqy16（宽区一行放下）
     int used = drawWrapped(gTriTitle.c_str(), TX, y, maxW, 20, 2, COL_BLACK,
                            u8g2_font_wqy16_t_gb2312);
     y += used * 20 + 6;
@@ -823,16 +824,16 @@ static void drawDashboard(const struct tm *t, const LunarDate *ld, bool haveLuna
         txt(CX - tw2 / 2, 240, u8g2_font_wqy16_t_gb2312, "接下来", COL_RED);
         int y = 268;
         for (int i = 0; i < ncd; i++) {
-            txt(TX, y, u8g2_font_wqy16_t_gb2312, cd[i].name, COL_BLACK);
+            txt(LX, y, u8g2_font_wqy16_t_gb2312, cd[i].name, COL_BLACK);
             char dys[24];
             snprintf(dys, sizeof(dys), "%d 天", cd[i].days);
             int w = txtW(u8g2_font_wqy16_t_gb2312, dys);
             uint16_t dcol = (cd[i].days <= 7) ? COL_RED : COL_BLACK;
-            txt(TX + CW - w, y, u8g2_font_wqy16_t_gb2312, dys, dcol);
+            txt(LX + CW - w, y, u8g2_font_wqy16_t_gb2312, dys, dcol);
 
             char dt[24];
             snprintf(dt, sizeof(dt), "%d-%02d-%02d", cd[i].y, cd[i].m, cd[i].d);
-            txt(TX, y + 18, u8g2_font_wqy12_t_gb2312, dt, COL_BLACK);
+            txt(LX, y + 18, u8g2_font_wqy12_t_gb2312, dt, COL_BLACK);
             y += 44;
         }
     }
@@ -925,14 +926,6 @@ static void drawDashboard(const struct tm *t, const LunarDate *ld, bool haveLuna
 
     // ══ 右下：今日冷知识 ════════════════════════════════
     drawTrivia();
-
-    // ── 右下角：更新时间 ──
-    if (hasTime) {
-        char up[48];
-        snprintf(up, sizeof(up), "更新于 %02d:%02d", t->tm_hour, t->tm_min);
-        int w = txtW(u8g2_font_wqy12_t_gb2312, up);
-        txt(RXR - w, 462, u8g2_font_wqy12_t_gb2312, up, COL_BLACK);
-    }
 
     epdDisplay2bpp(display.fb);
 }
