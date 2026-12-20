@@ -386,9 +386,10 @@ static int buildCountdown(int y, int m, int d, CdItem out[3]) {
 
 static String gTriTitle, gTriDetail;
 
-/** wqy 小字自动换行；超出 maxLines 行时在末行右侧截断补 …；返回实际行数 */
+/** wqy 小字自动换行（letterGap：字与字之间的额外间距 px）；
+ *  超出 maxLines 行时在末行右侧截断补 …；返回实际行数 */
 static int drawWrapped(const char *s, int x, int y, int maxW, int lineH, int maxLines,
-                       uint16_t col, const uint8_t *font) {
+                       uint16_t col, const uint8_t *font, int letterGap = 0) {
     u8g2Fonts.setFont(font);
     u8g2Fonts.setForegroundColor(col);
     int lines = 1;
@@ -402,7 +403,7 @@ static int drawWrapped(const char *s, int x, int y, int maxW, int lineH, int max
         char buf[5] = {0, 0, 0, 0, 0};
         for (int i = 0; i < len && p[i]; i++) buf[i] = p[i];
         int w = u8g2Fonts.getUTF8Width(buf);
-        if (cx + w > x + maxW && cx > x) {
+        if (cx + w + letterGap > x + maxW && cx > x) {
             lines++;
             rowY += lineH;
             cx = x;
@@ -412,7 +413,7 @@ static int drawWrapped(const char *s, int x, int y, int maxW, int lineH, int max
             }
         }
         u8g2Fonts.drawUTF8(cx, rowY, buf);
-        cx += w;
+        cx += w + letterGap;
         p += len;
     }
     return lines;
@@ -510,14 +511,15 @@ static void drawTrivia() {
     const int TCX = RXM + maxW / 2;     // 411
     display.fillRect(RXM, 348, maxW, 2, COL_BLACK);   // 天气与冷知识之间的分隔横线
     int tw = txtW(u8g2_font_wqy16_t_gb2312, "今日冷知识");
-    txt(TCX - tw / 2, 366, u8g2_font_wqy16_t_gb2312, "今日冷知识", COL_RED);
+    txt(TCX - tw / 2, 364, u8g2_font_wqy16_t_gb2312, "今日冷知识", COL_RED);
 
-    int y = 390;                       // 标题 wqy16（宽区一行放下）
-    int used = drawWrapped(gTriTitle.c_str(), TX, y, maxW, 20, 2, COL_BLACK,
-                           u8g2_font_wqy16_t_gb2312);
-    y += used * 20 + 6;
-    drawWrapped(gTriDetail.c_str(), TX, y, maxW, 16, 3, COL_BLACK,
-                u8g2_font_wqy14_t_gb2312);
+    int y = 388;                       // 冷知识标题 wqy16（一行，字距 +1）
+    int used = drawWrapped(gTriTitle.c_str(), TX, y, maxW, 20, 1, COL_BLACK,
+                           u8g2_font_wqy16_t_gb2312, 1);
+    y += used * 20 + 10;
+    // 解释 wqy14：行距 22、字距 +2，排版更透气
+    drawWrapped(gTriDetail.c_str(), TX, y, maxW, 22, 3, COL_BLACK,
+                u8g2_font_wqy14_t_gb2312, 2);
 }
 
 // ── 天气请求 ────────────────────────────────────────────
