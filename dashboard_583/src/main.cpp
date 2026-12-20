@@ -418,74 +418,6 @@ static int drawWrapped(const char *s, int x, int y, int maxW, int lineH, int max
     return lines;
 }
 
-// ── 单字临时画布（用于 2x 放大渲染）─────────────────────
-class TinyCanvas : public Adafruit_GFX {
-public:
-    static const int TW = 24, TH = 24, TB = (TW + 7) / 8;
-    uint8_t buf[TB * TH];
-    TinyCanvas() : Adafruit_GFX(TW, TH) {}
-    void clear() { memset(buf, 0, sizeof(buf)); }
-    void drawPixel(int16_t px, int16_t py, uint16_t c) override {
-        if (px < 0 || py < 0 || px >= TW || py >= TH) return;
-        if (c) buf[py * TB + (px >> 3)] |= 0x80 >> (px & 7);
-    }
-    int getPix(int px, int py) const {
-        if (px < 0 || py < 0 || px >= TW || py >= TH) return 0;
-        return (buf[py * TB + (px >> 3)] >> (7 - (px & 7))) & 1;
-    }
-};
-
-/** 逐字符 2x 放大绘制（wqy16 → 32px 字高），支持换行与末行截断补 …；返回行数 */
-static int drawWrappedBig(const char *s, int x, int y, int maxW, int lineH, int maxLines, uint16_t col) {
-    static TinyCanvas tiny;
-    u8g2Fonts.begin(tiny);
-    u8g2Fonts.setFontMode(1);
-    u8g2Fonts.setFontDirection(0);
-    u8g2Fonts.setForegroundColor(1);
-    u8g2Fonts.setBackgroundColor(0);
-    u8g2Fonts.setFont(u8g2_font_wqy16_t_gb2312);
-
-    int lines = 1;
-    int cx = x, rowY = y;
-    const char *p = s;
-    while (*p) {
-        int len = 1;
-        uint8_t c = (uint8_t)*p;
-        if (c >= 0xF0) len = 4; else if (c >= 0xE0) len = 3; else if (c >= 0xC0) len = 2;
-        char buf[5] = {0, 0, 0, 0, 0};
-        for (int i = 0; i < len && p[i]; i++) buf[i] = p[i];
-        int cw = u8g2Fonts.getUTF8Width(buf);
-        int cw2 = cw * 2;
-        if (cx + cw2 > x + maxW && cx > x) {
-            lines++;
-            rowY += lineH;
-            cx = x;
-            if (lines > maxLines) {
-                tiny.clear();
-                u8g2Fonts.drawUTF8(0, 16, "…");
-                int ew2 = u8g2Fonts.getUTF8Width("…") * 2;
-                for (int py = 0; py < 17; py++)
-                    for (int px = 0; px < 17; px++)
-                        if (tiny.getPix(px, py))
-                            display.fillRect(x + maxW - ew2 + px * 2,
-                                             rowY - lineH + 6 + py * 2, 2, 2, col);
-                u8g2Fonts.begin(display);
-                return maxLines;
-            }
-        }
-        tiny.clear();
-        u8g2Fonts.drawUTF8(0, 16, buf);
-        for (int py = 0; py < 17; py++)
-            for (int px = 0; px < cw && px < 20; px++)
-                if (tiny.getPix(px, py))
-                    display.fillRect(cx + px * 2, rowY - 32 + py * 2, 2, 2, col);
-        cx += cw2;
-        p += len;
-    }
-    u8g2Fonts.begin(display);
-    return lines;
-}
-
 static void triviaFallback(int yday) {
     const Trivia &t = TRIVIA_ITEMS[(yday >= 0 ? yday % TRIVIA_N : 0)];
     gTriTitle = t.title;
@@ -577,9 +509,10 @@ static void drawTrivia() {
     int tw = txtW(u8g2_font_wqy16_t_gb2312, "今日冷知识");
     txt(CX - tw / 2, 236, u8g2_font_wqy16_t_gb2312, "今日冷知识", COL_RED);
 
-    int y = 258;                       // 大字基线（2x 放大，字高 32）
-    int used = drawWrappedBig(gTriTitle.c_str(), TX, y, maxW, 36, 4, COL_BLACK);
-    y += used * 36 + 6;
+    int y = 258;                       // 标题 wqy16
+    int used = drawWrapped(gTriTitle.c_str(), TX, y, maxW, 20, 4, COL_BLACK,
+                           u8g2_font_wqy16_t_gb2312);
+    y += used * 20 + 6;
     drawWrapped(gTriDetail.c_str(), TX, y, maxW, 16, 3, COL_BLACK,
                 u8g2_font_wqy14_t_gb2312);
 }
