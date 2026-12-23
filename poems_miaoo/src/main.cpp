@@ -1,11 +1,14 @@
 /*
- * InkPoems — 喵哎（MiaooAim）ESP32-S3 N16R8 + 4.2" 400x300 SSD1619 黑白红三色
+ * InkPoems — 喵哎（MiaooAim）ESP32-S3 N16R8 + 4.2" 400x300 JD79668 黑白红黄四色
  * 二年级课本诗词板：每 6 小时（0/6/12/18 点整）随机换一首部编版二年级古诗
  *
  * 样式（InkBoard 风格）：
  *   顶部：日期 + 星期 + 农历（一行小字）+ 分隔横线
- *   中部：诗名（加粗，右侧红底白字"诗"印章）+ 朝代作者（红字）+ 诗句居中
+ *   中部：诗名（加粗，右上角红底白字"诗"印章）+ 朝代作者（红字）+ 诗句居中
  *   底部：分隔横线 + 左"部编版二年级"右"第 N / 15 首"
+ *
+ * 驱动序列取自喵哎原厂源码 main/epd/drivers/jd79xx.inc（ref_jd79668_init，
+ * PLL=0x08），2bpp：00 黑 / 01 白 / 10 黄 / 11 红，BUSY 空闲=HIGH。
  *
  * 刷新：每 6 小时整点唤醒，全刷后深睡
  * 配网：首次上电或长按 BOOT(GPIO0) 2 秒 → AP "InkPoems"（密码 12345678）→ 192.168.4.1
@@ -45,38 +48,32 @@
 // ── 屏幕参数 ────────────────────────────────────────────
 #define EPD_W 400
 #define EPD_H 300
-#define EPD_ROW_BYTES (EPD_W / 8)   // 50
+#define EPD_ROW_BYTES (EPD_W / 4)   // 2bpp: 4 px / byte → 100
 
 #define COL_BLACK  0x0000
 #define COL_WHITE  0xFFFF
 #define COL_RED    0xF800
+#define COL_YELLOW 0xFFE0
 
-// ── 三色画布：黑白平面(1=白) + 红色平面(1=红) ────────────
+// ── 2bpp 画布（4 px/byte，MSB 在前）：00 黑 / 01 白 / 10 黄 / 11 红 ──
 class PoemCanvas : public Adafruit_GFX {
 public:
-    uint8_t bw[EPD_ROW_BYTES * EPD_H];   // 1 = 白
-    uint8_t red[EPD_ROW_BYTES * EPD_H];  // 1 = 红
+    uint8_t fb[EPD_ROW_BYTES * EPD_H];   // 100 * 300 = 30000
 
     PoemCanvas() : Adafruit_GFX(EPD_W, EPD_H) { clear(); }
 
-    void clear() {
-        memset(bw, 0xFF, sizeof(bw));
-        memset(red, 0x00, sizeof(red));
-    }
+    void clear() { memset(fb, 0x55, sizeof(fb)); }   // 01 = white
 
     void drawPixel(int16_t x, int16_t y, uint16_t color) override {
         if (x < 0 || y < 0 || x >= EPD_W || y >= EPD_H) return;
-        uint16_t idx = (uint16_t)y * EPD_ROW_BYTES + (x >> 3);
-        uint8_t bit = 0x80 >> (x & 7);
-        if (color == COL_RED) {
-            red[idx] |= bit;      // 红：红色平面置 1（覆盖黑白）
-        } else if (color == COL_WHITE) {
-            bw[idx] |= bit;
-            red[idx] &= ~bit;     // 白：清红
-        } else {
-            bw[idx] &= ~bit;
-            red[idx] &= ~bit;     // 黑
-        }
+        uint8_t c;
+        if (color == COL_BLACK) c = 0;
+        else if (color == COL_RED) c = 3;
+        else if (color == COL_YELLOW) c = 2;
+        else c = 1;
+        uint32_t idx = (uint32_t)y * EPD_ROW_BYTES + (x >> 2);
+        uint8_t shift = 6 - ((x & 3) * 2);
+        fb[idx] = (uint8_t)((fb[idx] & ~(3 << shift)) | (c << shift));
     }
 };
 
@@ -84,7 +81,7 @@ PoemCanvas display;
 U8G2_FOR_ADAFRUIT_GFX u8g2Fonts;
 Preferences prefs;
 
-// ── SSD1619 驱动（GDEH042Z96 初始化序列，400x300 三色）──
+// ── JD79668 四色驱动（序列来自喵哎原厂 jd79xx.inc）──────
 static void epdCmd(uint8_t c) {
     digitalWrite(PIN_EPD_DC, LOW);
     digitalWrite(PIN_EPD_CS, LOW);
@@ -104,9 +101,9 @@ static void epdData3(uint8_t a, uint8_t b, uint8_t c) { epdData(a); epdData(b); 
 static void epdData4(uint8_t a, uint8_t b, uint8_t c, uint8_t d) { epdData(a); epdData(b); epdData(c); epdData(d); }
 
 static void epdWaitBusy(uint32_t timeoutMs = 30000) {
-    // SSD1619: BUSY=HIGH 表示忙
+    // JD79668: BUSY 空闲 = HIGH（default_busy_idle=1），忙时为 LOW
     uint32_t t0 = millis();
-    while (digitalRead(PIN_EPD_BUSY) == HIGH) {
+    while (digitalRead(PIN_EPD_BUSY) == LOW) {
         delay(10);
         if (millis() - t0 > timeoutMs) {
             Serial.println("[EPD] busy timeout");
@@ -119,72 +116,86 @@ static void epdReset() {
     digitalWrite(PIN_EPD_RST, LOW);
     delay(10);
     digitalWrite(PIN_EPD_RST, HIGH);
-    delay(10);
+    delay(30);
 }
 
+// ref_jd79668_init（PLL=0x08）：复位 → standby 配置 → PON
 static void epdInit() {
     epdReset();
-    epdWaitBusy();
-    epdCmd(0x12); epdWaitBusy();          // SWRESET
+    epdWaitBusy();                        // 等 BUSY 回到空闲
+    delay(30);
 
-    epdCmd(0x74); epdData(0x54);
-    epdCmd(0x7E); epdData(0x3B);
-    epdCmd(0x2B); epdData2(0x04, 0x63);
-    epdCmd(0x0C); epdData4(0x8B, 0x9C, 0x96, 0x0F);
-    epdCmd(0x01); epdData3(0x2B, 0x01, 0x00);   // 300 行
-    epdCmd(0x11); epdData(0x01);                // Y 递减、X 递增
-    epdCmd(0x44); epdData2(0x00, 0x31);         // X 窗口 0..49（400px / 8）
-    epdCmd(0x45); epdData4(0x2B, 0x01, 0x00, 0x00); // Y 窗口 299..0
-    epdCmd(0x3C); epdData(0x01);
-    epdCmd(0x18); epdData(0x80);                // 内部温度
-    epdCmd(0x22); epdData(0xB1);
-    epdCmd(0x20); epdWaitBusy();
-    epdCmd(0x4E); epdData(0x00);
-    epdCmd(0x4F); epdData2(0x2B, 0x01);
+    epdCmd(0x4D); epdData(0x78);
+    epdCmd(0x00); epdData2(0x0F, 0x29);   // PSR（保留出厂 FOPT 选项）
+    epdCmd(0x06);                          // BTST 7 字节
+    epdData(0x0D); epdData(0x12); epdData(0x24); epdData(0x25);
+    epdData(0x12); epdData(0x29); epdData(0x10);
+    epdCmd(0x30); epdData(0x08);           // PLL
+    epdCmd(0x50); epdData(0x37);           // CDI
+    epdCmd(0x61); epdData4(0x01, 0x90, 0x01, 0x2C);   // TRES 400x300
+    epdCmd(0xAE); epdData(0xCF);
+    epdCmd(0xB0); epdData(0x13);
+    epdCmd(0xBD); epdData(0x07);
+    epdCmd(0xBE); epdData(0xFE);
+    epdCmd(0xE9); epdData(0x01);
+
+    epdFullWindow();
+    epdCmd(0x04);                          // PON
     epdWaitBusy();
 }
 
-// Y 递减模式 → 先送最底行（row 299）最后送 row 0
-static void epdWritePlane(uint8_t cmd, const uint8_t *data) {
-    epdCmd(0x4E); epdData(0x00);
-    epdCmd(0x4F); epdData2(0x2B, 0x01);
-    epdCmd(cmd);
+// 全屏窗口 0x83（x/y 起止含端点，mode 1）
+static void epdFullWindow() {
+    epdCmd(0x83);
+    epdData(0x00); epdData(0x00); epdData(0x01); epdData(0x8F);   // x: 0..399
+    epdData(0x00); epdData(0x00); epdData(0x01); epdData(0x2B);   // y: 0..299
+    epdData(0x01);
+}
+
+// 0x10 写 2bpp 全帧（Y 顺序 0..299）
+static void epdWriteFrame() {
+    epdCmd(0x10);
     digitalWrite(PIN_EPD_DC, HIGH);
     digitalWrite(PIN_EPD_CS, LOW);
-    for (int row = EPD_H - 1; row >= 0; row--) {
-        const uint8_t *p = data + row * EPD_ROW_BYTES;
-        for (int i = 0; i < EPD_ROW_BYTES; i++) SPI.transfer(p[i]);
-    }
+    for (uint32_t i = 0; i < sizeof(display.fb); i++) SPI.transfer(display.fb[i]);
     digitalWrite(PIN_EPD_CS, HIGH);
 }
 
 static void epdRefresh() {
-    epdCmd(0x22); epdData(0xC7);   // 全刷（三色）
-    epdCmd(0x20);
-    epdWaitBusy(30000);
+    epdFullWindow();
+    epdCmd(0x12); epdData(0x00);           // DRF
+    delay(100);
+    epdWaitBusy(45000);
+    delay(200);
 }
 
 static void epdPush() {
-    epdWritePlane(0x24, display.bw);
-    epdWritePlane(0x26, display.red);
+    epdInit();
+    epdFullWindow();
+    epdWriteFrame();
     epdRefresh();
+    epdCmd(0x02); epdData(0x00);           // POF
+    epdWaitBusy();
+    delay(30);
+    epdCmd(0x07); epdData(0xA5);           // DSLP
 }
 
 // 纯白刷一遍清残影
 static void epdClearWhite() {
+    epdInit();
     static uint8_t white[EPD_ROW_BYTES * EPD_H];
-    memset(white, 0xFF, sizeof(white));
-    epdWritePlane(0x24, white);
-    static uint8_t nored[EPD_ROW_BYTES * EPD_H];
-    memset(nored, 0x00, sizeof(nored));
-    epdWritePlane(0x26, nored);
+    memset(white, 0x55, sizeof(white));
+    epdFullWindow();
+    epdCmd(0x10);
+    digitalWrite(PIN_EPD_DC, HIGH);
+    digitalWrite(PIN_EPD_CS, LOW);
+    for (uint32_t i = 0; i < sizeof(white); i++) SPI.transfer(white[i]);
+    digitalWrite(PIN_EPD_CS, HIGH);
     epdRefresh();
-}
-
-static void epdSleep() {
-    epdCmd(0x50); epdData(0xF7);
-    epdCmd(0x02); epdWaitBusy();
-    epdCmd(0x07); epdData(0xA5);
+    epdCmd(0x02); epdData(0x00);           // POF
+    epdWaitBusy();
+    delay(30);
+    epdCmd(0x07); epdData(0xA5);           // DSLP
 }
 
 // ── 文本工具 ────────────────────────────────────────────
@@ -385,7 +396,6 @@ void setup() {
 
     if (ssid.length() == 0) {
         Serial.println("[CFG] no wifi, portal");
-        epdInit();
         showMessage("配网模式", "AP: InkPoems 密码 12345678  浏览器打开 192.168.4.1");
         runPortal();
         return;
@@ -431,15 +441,12 @@ void setup() {
                        : (int)(millis() % POEM_N);
     Serial.printf("[POEM] #%d %s\n", idx, POEMS[idx].title);
 
-    // ── 刷屏 ──
-    epdInit();
+    // ── 刷屏（epdPush 已含 POF+DSLP，无需再单独休眠）──
     epdClearWhite();           // 清残影
-    epdInit();
     if (haveTime)
         drawPoem(&tmnow, &ld, haveLunar, POEMS[idx], idx);
     else
         showMessage("时间同步失败", "下次唤醒将自动重试");
-    epdSleep();
 
     uint64_t sleepSec = haveTime ? secondsToNextBoundary() : REFRESH_SEC;
     sleepNow(sleepSec);
