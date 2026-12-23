@@ -264,13 +264,36 @@ static void drawPoem(const struct tm *t, const LunarDate *ld, bool haveLunar,
     txt((EPD_W - tw) / 2, 22, u8g2_font_wqy12_t_gb2312, top, COL_BLACK);
     display.fillRect(0, 32, EPD_W, 2, COL_BLACK);
 
-    // ── 印章（右上角，红底白字"诗"）──
-    const int SX = EPD_W - 44, SY = 44, SS = 32;
-    display.fillRect(SX, SY, SS, SS, COL_RED);
-    int px = SX + (SS - 16) / 2, py = SY + (SS + 16) / 2;
-    u8g2Fonts.setFont(u8g2_font_wqy16_t_gb2312);
-    u8g2Fonts.setForegroundColor(COL_WHITE);
-    u8g2Fonts.drawUTF8(px, py, "诗");
+    // ── 印章（右上角，InkBoard 风格朱文章：红框 + 竖排作者名）──
+    {
+        String authorName(p.author);
+        // 按 UTF-8 字符计数
+        int charCount = 0;
+        for (int i = 0; i < (int)authorName.length();) {
+            uint8_t c = (uint8_t)authorName[i];
+            i += (c >= 0xF0) ? 4 : (c >= 0xE0) ? 3 : (c >= 0xC0) ? 2 : 1;
+            charCount++;
+        }
+        const int charStep = 22;
+        int boxH = charCount * charStep + 10;
+        int boxW = 16 + 12;
+        int SX = EPD_W - boxW - 12, SY = 44;
+        display.drawRect(SX, SY, boxW, boxH, COL_RED);
+        display.drawRect(SX + 1, SY + 1, boxW - 2, boxH - 2, COL_RED);
+        u8g2Fonts.setFont(u8g2_font_wqy16_t_gb2312);
+        u8g2Fonts.setForegroundColor(COL_RED);
+        int ci = 0;
+        for (int i = 0; i < (int)authorName.length();) {
+            int len = 1;
+            uint8_t c = (uint8_t)authorName[i];
+            if (c >= 0xF0) len = 4; else if (c >= 0xE0) len = 3; else if (c >= 0xC0) len = 2;
+            char buf[5] = {0, 0, 0, 0, 0};
+            for (int k = 0; k < len && authorName[i + k]; k++) buf[k] = authorName[i + k];
+            int bw2 = u8g2Fonts.getUTF8Width(buf);
+            u8g2Fonts.drawUTF8(SX + (boxW - bw2) / 2, SY + 8 + ci * charStep + 16, buf);
+            ci++; i += len;
+        }
+    }
 
     // ── 诗名（加粗 = 画两遍）＋ 朝代作者（红字）──
     String title = String(p.title);
