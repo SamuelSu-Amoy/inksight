@@ -31,4 +31,8 @@ int jianchuIndex(int y, int m, int d, const LunarDate &ld);
 const char *lunarMonthName(int month, bool leap);
 const char *lunarDayName(int day);
 
+// 下一个节气（表覆盖 2000..2099）：daysLeft==0 表示今天就是该节气
+bool nextSolarTerm(int Y, int M, int D, char *name, int &termY, int &termM,
+                   int &termD, int &daysLeft);
+
 #endif
