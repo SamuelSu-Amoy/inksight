@@ -3,9 +3,8 @@
  * 二年级课本诗词板：每 6 小时（0/6/12/18 点整）随机换一首部编版二年级古诗
  *
  * 样式（InkBoard 风格）：
- *   顶部：日期 + 星期 + 农历（一行小字）+ 分隔横线
+ *   顶部：日期 + 星期 + 农历 + 节气倒计时（一行小字）+ 分隔横线
  *   中部：诗名（加粗，右上角红底白字"诗"印章）+ 朝代作者（红字）+ 诗句居中
- *   底部：分隔横线 + 左"部编版二年级"右"第 N / 15 首"
  *
  * 驱动序列取自喵哎原厂源码 main/epd/drivers/jd79xx.inc（ref_jd79668_init，
  * PLL=0x08），2bpp：00 黑 / 01 白 / 10 黄 / 11 红，BUSY 空闲=HIGH。
@@ -245,13 +244,22 @@ static void drawPoem(const struct tm *t, const LunarDate *ld, bool haveLunar,
 
     int Y = t->tm_year + 1900, M = t->tm_mon + 1, D = t->tm_mday;
 
-    // ── 顶部：日期 + 星期 + 农历 ──
+    // ── 顶部：日期 + 星期 + 农历 + 节气倒计时 ──
     char dateLine[96];
     snprintf(dateLine, sizeof(dateLine), "%d年%d月%d日 星期%s",
              Y, M, D, WD_CN[t->tm_wday % 7]);
     String top = String(dateLine);
     if (haveLunar && ld)
         top += String(" · ") + lunarMonthName(ld->month, ld->leap) + lunarDayName(ld->day);
+
+    char tn[16];
+    int tY, tM, tD, daysLeft;
+    if (nextSolarTerm(Y, M, D, tn, tY, tM, tD, daysLeft)) {
+        char termBuf[32];
+        if (daysLeft == 0) snprintf(termBuf, sizeof(termBuf), " · 今日%s", tn);
+        else snprintf(termBuf, sizeof(termBuf), " · 距%s %d天", tn, daysLeft);
+        top += termBuf;
+    }
     int tw = txtW(u8g2_font_wqy12_t_gb2312, top);
     txt((EPD_W - tw) / 2, 22, u8g2_font_wqy12_t_gb2312, top, COL_BLACK);
     display.fillRect(0, 32, EPD_W, 2, COL_BLACK);
@@ -277,20 +285,12 @@ static void drawPoem(const struct tm *t, const LunarDate *ld, bool haveLunar,
 
     // ── 诗句（居中，行距按行数自适应）──
     int lineH = (p.nlines <= 4) ? 34 : 28;
-    int startY = 201 - ((p.nlines - 1) * lineH) / 2;
+    int startY = 212 - ((p.nlines - 1) * lineH) / 2;
     for (int i = 0; i < p.nlines; i++) {
         String line(p.lines[i]);
         int lw = txtW(u8g2_font_wqy16_t_gb2312, line);
         txt((EPD_W - lw) / 2, startY + i * lineH, u8g2_font_wqy16_t_gb2312, line, COL_BLACK);
     }
-
-    // ── 底部：横线 + 出处信息 ──
-    display.fillRect(0, EPD_H - 28, EPD_W, 1, COL_BLACK);
-    txt(12, EPD_H - 12, u8g2_font_wqy12_t_gb2312, "部编版二年级", COL_BLACK);
-    char cnt[24];
-    snprintf(cnt, sizeof(cnt), "第 %d / %d 首", idx + 1, POEM_N);
-    int cw = txtW(u8g2_font_wqy12_t_gb2312, cnt);
-    txt(EPD_W - cw - 12, EPD_H - 12, u8g2_font_wqy12_t_gb2312, cnt, COL_BLACK);
 
     epdPush();
 }
