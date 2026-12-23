@@ -1,0 +1,61 @@
+name: Build Poems Miaoo 42 BWR
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'poems_miaoo/**'
+      - '.github/workflows/build-poems.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio
+
+      - name: Build
+        working-directory: poems_miaoo
+        run: pio run
+
+      - name: Collect binaries
+        if: success()
+        run: |
+          mkdir -p out
+          B=poems_miaoo/.pio/build/poems_miaoo_s3
+          for f in firmware.bin firmware_merged.bin; do
+            [ -f "$B/$f" ] && cp "$B/$f" "out/${f}" && echo "copied $f"
+          done
+          ls -lh out
+
+      - name: Publish binaries to bins-poems branch
+        if: success()
+        run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git checkout -B bins-poems
+          mkdir -p poems_miaoo/bin
+          cp out/*.bin poems_miaoo/bin/
+          git add -f poems_miaoo/bin
+          git commit -m "chore: update poems miaoo binaries"
+          git push --force origin bins-poems
+
+      - name: Upload artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: poems-miaoo-42bwr
+          path: out/
+          retention-days: 30
