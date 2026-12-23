@@ -222,6 +222,23 @@ static long daysOf(int y, int m, int d) {
 
 static const char *WD_CN[7] = {"日", "一", "二", "三", "四", "五", "六"};
 
+/** 去掉行内标点（InkBoard 诗句样式：一句一行，无标点） */
+static String stripPunct(const char *s) {
+    String out;
+    for (int i = 0; s[i];) {
+        int len = 1;
+        uint8_t c = (uint8_t)s[i];
+        if (c >= 0xF0) len = 4; else if (c >= 0xE0) len = 3; else if (c >= 0xC0) len = 2;
+        bool punct = false;
+        if (len == 3 && (uint8_t)s[i] == 0xE3 && (uint8_t)s[i + 1] == 0x80) punct = true;  // 。，、；：…
+        if (len == 3 && (uint8_t)s[i] == 0xEF && (uint8_t)s[i + 1] == 0xBC) punct = true;  // ！？（）
+        if (len == 3 && (uint8_t)s[i] == 0xE2 && (uint8_t)s[i + 1] == 0x80) punct = true;  // — …
+        if (!punct) for (int k = 0; k < len; k++) out += s[i + k];
+        i += len;
+    }
+    return out;
+}
+
 /** 每 6 小时窗口稳定且"随机"的选诗 */
 static int pickPoemIndex(int Y, int M, int D, int hour) {
     long days = daysOf(Y, M, D);
@@ -264,55 +281,61 @@ static void drawPoem(const struct tm *t, const LunarDate *ld, bool haveLunar,
     txt((EPD_W - tw) / 2, 22, u8g2_font_wqy12_t_gb2312, top, COL_BLACK);
     display.fillRect(0, 32, EPD_W, 2, COL_BLACK);
 
-    // ── 印章（右上角，InkBoard 风格朱文章：红框 + 竖排作者名）──
+    // ── 诗名（InkBoard：红色，双描加粗）──
+    String title = String(p.title);
+    int titleW = txtW(u8g2_font_wqy16_t_gb2312, title);
+    int titleX = (EPD_W - titleW) / 2;
+    txt(titleX, 76, u8g2_font_wqy16_t_gb2312, title, COL_RED);
+    txt(titleX + 1, 76, u8g2_font_wqy16_t_gb2312, title, COL_RED);
+
+    // ── 作者行（InkBoard 样式：— 朝代 · 名 —）──
+    String author = p.dynasty[0] ? String(p.dynasty) + " · " + p.author : String(p.author);
+    String authorLine = "— " + author + " —";
+    int aw = txtW(u8g2_font_wqy12_t_gb2312, authorLine);
+    txt((EPD_W - aw) / 2, 104, u8g2_font_wqy12_t_gb2312, authorLine, COL_BLACK);
+
+    // ── 诗句（InkBoard：去标点，一句一行居中，行距按行数自适应）──
+    int lineH = (p.nlines <= 4) ? 34 : 28;
+    int startY = 212 - ((p.nlines - 1) * lineH) / 2;
+    int lastBase = startY + (p.nlines - 1) * lineH;
+    for (int i = 0; i < p.nlines; i++) {
+        String line = stripPunct(p.lines[i]);
+        int lw = txtW(u8g2_font_wqy16_t_gb2312, line);
+        txt((EPD_W - lw) / 2, startY + i * lineH, u8g2_font_wqy16_t_gb2312, line, COL_BLACK);
+    }
+
+    // ── 印章（InkBoard seal：右下角落款，红框白底，竖排红字作者名，最多 4 字）──
     {
         String authorName(p.author);
-        // 按 UTF-8 字符计数
         int charCount = 0;
         for (int i = 0; i < (int)authorName.length();) {
             uint8_t c = (uint8_t)authorName[i];
             i += (c >= 0xF0) ? 4 : (c >= 0xE0) ? 3 : (c >= 0xC0) ? 2 : 1;
             charCount++;
         }
-        const int charStep = 22;
-        int boxH = charCount * charStep + 10;
+        if (charCount > 4) charCount = 4;
+        const int cellH = 20;
+        int boxH = charCount * cellH + 10;
         int boxW = 16 + 12;
-        int SX = EPD_W - boxW - 12, SY = 44;
+        int sealBottom = lastBase + 10;
+        int SY = sealBottom - boxH;
+        if (SY < 150) SY = 150;
+        int SX = EPD_W - boxW - 20;
         display.drawRect(SX, SY, boxW, boxH, COL_RED);
         display.drawRect(SX + 1, SY + 1, boxW - 2, boxH - 2, COL_RED);
         u8g2Fonts.setFont(u8g2_font_wqy16_t_gb2312);
         u8g2Fonts.setForegroundColor(COL_RED);
         int ci = 0;
-        for (int i = 0; i < (int)authorName.length();) {
+        for (int i = 0; i < (int)authorName.length() && ci < 4;) {
             int len = 1;
             uint8_t c = (uint8_t)authorName[i];
             if (c >= 0xF0) len = 4; else if (c >= 0xE0) len = 3; else if (c >= 0xC0) len = 2;
             char buf[5] = {0, 0, 0, 0, 0};
             for (int k = 0; k < len && authorName[i + k]; k++) buf[k] = authorName[i + k];
             int bw2 = u8g2Fonts.getUTF8Width(buf);
-            u8g2Fonts.drawUTF8(SX + (boxW - bw2) / 2, SY + 8 + ci * charStep + 16, buf);
+            u8g2Fonts.drawUTF8(SX + (boxW - bw2) / 2, SY + 18 + ci * cellH, buf);
             ci++; i += len;
         }
-    }
-
-    // ── 诗名（加粗 = 画两遍）＋ 朝代作者（红字）──
-    String title = String(p.title);
-    int titleW = txtW(u8g2_font_wqy16_t_gb2312, title);
-    int titleX = (EPD_W - titleW) / 2;
-    txt(titleX, 76, u8g2_font_wqy16_t_gb2312, title, COL_BLACK);
-    txt(titleX + 1, 76, u8g2_font_wqy16_t_gb2312, title, COL_BLACK);
-
-    String author = p.dynasty[0] ? String(p.dynasty) + " · " + p.author : String(p.author);
-    int aw = txtW(u8g2_font_wqy12_t_gb2312, author);
-    txt((EPD_W - aw) / 2, 104, u8g2_font_wqy12_t_gb2312, author, COL_RED);
-
-    // ── 诗句（居中，行距按行数自适应）──
-    int lineH = (p.nlines <= 4) ? 34 : 28;
-    int startY = 212 - ((p.nlines - 1) * lineH) / 2;
-    for (int i = 0; i < p.nlines; i++) {
-        String line(p.lines[i]);
-        int lw = txtW(u8g2_font_wqy16_t_gb2312, line);
-        txt((EPD_W - lw) / 2, startY + i * lineH, u8g2_font_wqy16_t_gb2312, line, COL_BLACK);
     }
 
     epdPush();
