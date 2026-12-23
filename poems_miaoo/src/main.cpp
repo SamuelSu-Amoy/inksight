@@ -82,6 +82,8 @@ U8G2_FOR_ADAFRUIT_GFX u8g2Fonts;
 Preferences prefs;
 
 // ── JD79668 四色驱动（序列来自喵哎原厂 jd79xx.inc）──────
+static void epdFullWindow();
+
 static void epdCmd(uint8_t c) {
     digitalWrite(PIN_EPD_DC, LOW);
     digitalWrite(PIN_EPD_CS, LOW);
