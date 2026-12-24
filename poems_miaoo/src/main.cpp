@@ -1,10 +1,13 @@
 /*
  * InkPoems — 喵哎（MiaooAim）ESP32-S3 N16R8 + 4.2" 400x300 JD79668 黑白红黄四色
- * 二年级课本诗词板：每 6 小时（0/6/12/18 点整）随机换一首部编版二年级古诗
+ * 一、二年级课本诗词板：每 6 小时（0/6/12/18 点整）随机换一首部编版课本古诗
  *
  * 样式（InkBoard 风格）：
  *   顶部：日期 + 星期 + 农历 + 节气倒计时（一行小字）+ 分隔横线
- *   中部：诗名（加粗，右上角红底白字"诗"印章）+ 朝代作者（红字）+ 诗句居中
+ *   中部：诗名（霞鹜文楷 24px 红色双描）+ 朝代作者（— 朝代 · 名 —）+ 诗句（文楷 24px 居中）
+ *         右下角落款印章（红框白底，竖排红字作者名）
+ *
+ * 字体：wenkai24.h 为霞鹜文楷 Medium v1.530 的 24px 1bpp 位图子集（SIL OFL 1.1）
  *
  * 驱动序列取自喵哎原厂源码 main/epd/drivers/jd79xx.inc（ref_jd79668_init，
  * PLL=0x08），2bpp：00 黑 / 01 白 / 10 黄 / 11 红，BUSY 空闲=HIGH。
@@ -28,6 +31,7 @@
 
 #include "lunar.h"
 #include "poems_data.h"
+#include "wenkai24.h"
 
 // ── 引脚（喵哎 MiaooAim ESP32-S3）───────────────────────
 #define PIN_BOOT      0
@@ -211,6 +215,53 @@ static int txtW(const uint8_t *font, const String &s) {
     return u8g2Fonts.getUTF8Width(s.c_str());
 }
 
+// ── 霞鹜文楷 24px 位图子集绘制 ──────────────────────────
+static const WK24Glyph *wk24Find(uint16_t cp) {
+    uint16_t lo = 0, hi = WK24_N;
+    while (lo < hi) {
+        uint16_t mid = lo + (hi - lo) / 2;
+        if (WK24_GLYPHS[mid].cp < cp) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo < WK24_N && WK24_GLYPHS[lo].cp == cp) return &WK24_GLYPHS[lo];
+    return nullptr;
+}
+
+static int wk24W(const String &s) {
+    int n = 0;
+    for (int i = 0; i < (int)s.length();) {
+        uint8_t c = (uint8_t)s[i];
+        i += (c >= 0xF0) ? 4 : (c >= 0xE0) ? 3 : (c >= 0xC0) ? 2 : 1;
+        n++;
+    }
+    return n * WK24_CELL;
+}
+
+static void wk24Draw(int x, int y, const String &s, uint16_t col) {
+    int cx = x;
+    for (int i = 0; i < (int)s.length();) {
+        uint8_t c = (uint8_t)s[i];
+        int len = (c >= 0xF0) ? 4 : (c >= 0xE0) ? 3 : (c >= 0xC0) ? 2 : 1;
+        uint16_t cp = 0;
+        if (len == 1) cp = c;
+        else if (len == 2) cp = ((uint16_t)(c & 0x1F) << 6) | ((uint8_t)s[i + 1] & 0x3F);
+        else if (len == 3) cp = ((uint16_t)(c & 0x0F) << 12) | ((uint16_t)((uint8_t)s[i + 1] & 0x3F) << 6) | ((uint8_t)s[i + 2] & 0x3F);
+        else cp = ((uint16_t)(c & 0x07) << 18) | ((uint16_t)((uint8_t)s[i + 1] & 0x3F) << 12) |
+                  ((uint16_t)((uint8_t)s[i + 2] & 0x3F) << 6) | ((uint8_t)s[i + 3] & 0x3F);
+        const WK24Glyph *g = wk24Find(cp);
+        if (g) {
+            for (int gy = 0; gy < WK24_CELL; gy++) {
+                for (int gx = 0; gx < WK24_CELL; gx++) {
+                    if (g->bits[gy * WK24_ROW_BYTES + (gx >> 3)] & (0x80 >> (gx & 7)))
+                        display.drawPixel(cx + gx, y + gy, col);
+                }
+            }
+        }
+        cx += WK24_CELL;
+        i += len;
+    }
+}
+
 static long daysOf(int y, int m, int d) {
     int yy = y - (m <= 2);
     int era = (yy >= 0 ? yy : yy - 399) / 400;
@@ -281,27 +332,26 @@ static void drawPoem(const struct tm *t, const LunarDate *ld, bool haveLunar,
     txt((EPD_W - tw) / 2, 22, u8g2_font_wqy12_t_gb2312, top, COL_BLACK);
     display.fillRect(0, 32, EPD_W, 2, COL_BLACK);
 
-    // ── 诗名（InkBoard：红色，双描加粗）──
+    // ── 诗名（霞鹜文楷 24px，红色双描加粗）──
     String title = String(p.title);
-    int titleW = txtW(u8g2_font_wqy16_t_gb2312, title);
+    int titleW = wk24W(title);
     int titleX = (EPD_W - titleW) / 2;
-    txt(titleX, 76, u8g2_font_wqy16_t_gb2312, title, COL_RED);
-    txt(titleX + 1, 76, u8g2_font_wqy16_t_gb2312, title, COL_RED);
+    wk24Draw(titleX, 50, title, COL_RED);
+    wk24Draw(titleX + 1, 50, title, COL_RED);
 
     // ── 作者行（InkBoard 样式：— 朝代 · 名 —）──
     String author = p.dynasty[0] ? String(p.dynasty) + " · " + p.author : String(p.author);
     String authorLine = "— " + author + " —";
     int aw = txtW(u8g2_font_wqy12_t_gb2312, authorLine);
-    txt((EPD_W - aw) / 2, 104, u8g2_font_wqy12_t_gb2312, authorLine, COL_BLACK);
+    txt((EPD_W - aw) / 2, 94, u8g2_font_wqy12_t_gb2312, authorLine, COL_BLACK);
 
-    // ── 诗句（InkBoard：去标点，一句一行居中，行距按行数自适应）──
-    int lineH = (p.nlines <= 4) ? 34 : 28;
-    int startY = 212 - ((p.nlines - 1) * lineH) / 2;
-    int lastBase = startY + (p.nlines - 1) * lineH;
+    // ── 诗句（霞鹜文楷 24px，去标点，一句一行居中）──
+    int lineH = (p.nlines <= 4) ? 40 : (p.nlines == 5 ? 34 : 26);
+    int startY = (p.nlines <= 4) ? 118 : (p.nlines == 5 ? 114 : 110);
+    int lastBottom = startY + (p.nlines - 1) * lineH + WK24_CELL;
     for (int i = 0; i < p.nlines; i++) {
         String line = stripPunct(p.lines[i]);
-        int lw = txtW(u8g2_font_wqy16_t_gb2312, line);
-        txt((EPD_W - lw) / 2, startY + i * lineH, u8g2_font_wqy16_t_gb2312, line, COL_BLACK);
+        wk24Draw((EPD_W - wk24W(line)) / 2, startY + i * lineH, line, COL_BLACK);
     }
 
     // ── 印章（InkBoard seal：右下角落款，红框白底，竖排红字作者名，最多 4 字）──
@@ -317,9 +367,10 @@ static void drawPoem(const struct tm *t, const LunarDate *ld, bool haveLunar,
         const int cellH = 20;
         int boxH = charCount * cellH + 10;
         int boxW = 16 + 12;
-        int sealBottom = lastBase + 10;
+        int sealBottom = lastBottom + 12;
+        if (sealBottom > 288) sealBottom = 288;
         int SY = sealBottom - boxH;
-        if (SY < 150) SY = 150;
+        if (SY < 112) SY = 112;
         int SX = EPD_W - boxW - 20;
         display.drawRect(SX, SY, boxW, boxH, COL_RED);
         display.drawRect(SX + 1, SY + 1, boxW - 2, boxH - 2, COL_RED);
